@@ -2,7 +2,7 @@
 name = "bridge"
 version = "0.1.0"
 requires-python = ">=3.13,<3.14"
-dependencies = ["vnpy==4.6.0", "vnpy-rpcservice==1.1.0", "filelock>=3.20,<4", "tzlocal", "pyzmq"]
+dependencies = ["vnpy==4.6.0", "vnpy-rpcservice==1.1.0", "filelock>=3.20,<5", "tzlocal", "pyzmq"]
 
 [project.optional-dependencies]
 ctp = ["vnpy-ctp==6.7.11.4 ; sys_platform == 'win32'"]
