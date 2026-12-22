@@ -34,10 +34,11 @@ def test_native_gateways_and_all_send_boundaries_default_readonly(tmp_path):
                 g.rest_api.add_request("POST", "/fapi/v1/order", lambda x: None)
             with pytest.raises(TradingDisabled):
                 g.rest_api.request("DELETE", "/fapi/v1/order")
+            socket = g.trade_api if name == "BINANCE_SPOT_LIVE" else g.user_api
             with pytest.raises(TradingDisabled):
-                g.trade_api.send_packet({"method": "order.place"})
+                socket.send_packet({"method": "order.place"})
             with pytest.raises(TradingDisabled):
-                g.trade_api.send_packet({"method": "order.cancel"})
+                socket.send_packet({"method": "order.cancel"})
         assert not runtime.rpc.start("tcp://0.0.0.0:4101", "tcp://0.0.0.0:4102")
     finally:
         runtime.close()

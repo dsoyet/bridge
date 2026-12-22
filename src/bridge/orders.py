@@ -60,7 +60,6 @@ def decimal(value):
 
 def capabilities(runtime, name):
     kind = runtime.entry(name)["kind"]
-    gate = runtime.main.gateways.get(name)
     portfolio = kind == "binance_portfolio"
     return dict(
         execution_enabled=runtime.policy.allow_trading,
@@ -68,10 +67,11 @@ def capabilities(runtime, name):
         time_in_force={
             "binance_spot": ["GTC"],
             "ib": ["DAY", "GTC"],
-            "binance_portfolio": ["GTC", "GTX", "IOC", "FOK"],
+            "binance_portfolio": ["GTC", "IOC", "FOK"],
         }.get(kind, ["DAY"]),
-        post_only=portfolio,
-        reduce_only=(None if getattr(gate, "hedged", None) is None else not gate.hedged) if portfolio else False,
+        post_only=False,
+        reduce_only=False,
+        **({"markets": {"um": "one_way", "cm": "read_only", "margin": "read_only"}} if portfolio else {}),
     )
 
 
@@ -125,7 +125,6 @@ class Orders:
         else:
             if order.keys() != ORDER_FIELDS:
                 raise ValueError("INVALID_ORDER_FIELDS")
-            self.validate_order(kind, order)
 
         gate = self.runtime.main.gateways[gateway]
         generation = self.runtime.status.snapshot_evidence(gateway)[0]
@@ -135,6 +134,8 @@ class Orders:
             bound = trading_account(gate, kind)
             if epoch != generation or bound != account:
                 raise PermissionError("ACCOUNT_MISMATCH")
+            if kind == "binance_portfolio" and gate.portfolio.hedged is True:
+                raise ValueError("HEDGE_MODE_TRADING_UNSUPPORTED")
             if not trading_ready(self.runtime, gateway, row, bound):
                 raise ValueError("GATEWAY_NOT_READY")
 
@@ -163,8 +164,12 @@ class Orders:
             ):
                 raise ValueError("INVALID_ORDER_OPTIONS")
         else:
+            if order["post_only"] or order["time_in_force"] == "GTX":
+                raise ValueError("POST_ONLY_UNSUPPORTED")
+            if order["reduce_only"] or order["offset"] == "CLOSE":
+                raise ValueError("REDUCE_ONLY_UNSUPPORTED")
             tif = {
-                "LIMIT": "GTX" if order["post_only"] else "GTC",
+                "LIMIT": "GTC",
                 "MARKET": None,
                 "FAK": "IOC",
                 "FOK": "FOK",
@@ -172,10 +177,8 @@ class Orders:
             if (
                 order["direction"] not in ("LONG", "SHORT")
                 or order["offset"] not in ("OPEN", "CLOSE", "NONE")
+                or order["order_type"] not in tif
                 or order["time_in_force"] != tif[order["order_type"]]
-                or order["post_only"]
-                and order["order_type"] != "LIMIT"
-                or (order["reduce_only"] and order["offset"] != "CLOSE")
                 or order["order_type"] == "MARKET"
                 and order["price"] is not None
             ):
@@ -206,11 +209,18 @@ class Orders:
             evidence["order_key"] = (
                 gate.spot_orders.cancel_key(target) if kind == "binance_spot" else target.orderid
             )
+            if kind == "binance_portfolio":
+                contract = gate.um_name_contract_map.get(target.orderid.partition(":")[0])
+                if not contract or contract.symbol != target.symbol:
+                    raise ValueError("PORTFOLIO_MARKET_READ_ONLY")
             return evidence, target
 
         # Preserve the venue reference derived from the entire request ID.
         digest = sha256(order["client_order_id"].encode()).hexdigest()
         ref = "cq" + digest[:20] if native else "ct" + digest[:28]
+        if kind.startswith("binance"):
+            # The official APIs append their incremented order counter to order_prefix.
+            ref += "1"
         symbol, exchange = order["vt_symbol"].rsplit(".", 1)
         req = OrderRequest(
             symbol,
@@ -223,10 +233,12 @@ class Orders:
             ref if native else "",
         )
         if kind == "binance_portfolio":
-            self.check_portfolio(gate, req, order)
-            prepared = gate.prepare_order(req)
+            self.check_portfolio(order)
+            symbol = gate.portfolio.validate(req)
+            prepared = req
         elif kind == "binance_spot":
-            prepared, _ = gate.spot_orders.prepare(req, order["time_in_force"])
+            symbol = gate.spot_orders.validate(req)
+            prepared = req
             evidence["checks"] = {"contract_rules": True}
         elif kind == "ib":
             prepared = gate.ib_orders.prepare(req, order["time_in_force"])
@@ -241,25 +253,23 @@ class Orders:
                 req.price = float(req.price)
                 req.volume = int(req.volume)
             prepared = req
-        key = prepared["symbol"] + ":" + ref if kind in ("binance_portfolio", "binance_spot") else ref
+        key = symbol + ":" + ref if kind in ("binance_portfolio", "binance_spot") else ref
         evidence["order_key"] = key
         if kind == "binance_portfolio":
             evidence["vt_orderid"] = name + "." + key
+        if kind.startswith("binance"):
+            for field in ("price", "volume"):
+                value = getattr(req, field)
+                if Decimal(str(float(value))) != value:
+                    raise ValueError("BINANCE_PRECISION_LOSS")
+                setattr(req, field, float(value))
         return evidence, prepared
 
-    def check_portfolio(self, gate, req, order):
-        if order["reduce_only"] and gate.hedged is not False:
-            raise ValueError("REDUCE_ONLY_REQUIRES_ONE_WAY_MODE")
-        if gate.hedged is False and order["offset"] == "CLOSE" and not order["reduce_only"]:
-            raise ValueError("CLOSE_REQUIRES_REDUCE_ONLY")
-        if order["offset"] != "CLOSE":
-            view = self.runtime.snapshots.view(order["gateway"], "accounts")
-            if not any(
-                row.get("accountid") == order["account"] and (row.get("available") or 0) > 0
-                for row in view["items"]
-            ):
-                raise PermissionError("NO_FRESH_AVAILABLE_FUNDS")
-        req.extra = {"post_only": order["post_only"]}
+    def check_portfolio(self, order):
+        view = self.runtime.snapshots.view(order["gateway"], "accounts")
+        if not any(row.get("accountid") == order["account"] and (row.get("available") or 0) > 0
+                   for row in view["items"]):
+            raise PermissionError("NO_FRESH_AVAILABLE_FUNDS")
 
     def check_ib_funds(self, order, gate, ib_contract):
         evidence = self.runtime.snapshots.view(order["gateway"], "accounts")
@@ -321,10 +331,9 @@ class Orders:
         if action == "cancel":
             if kind == "ib":
                 gate.ib_orders.cancel(prepared)
-            elif kind == "binance_spot":
-                gate.spot_orders.cancel(key)
-            elif kind == "binance_portfolio":
-                gate.cancel_order(prepared.create_cancel_request())
+            elif kind.startswith("binance"):
+                with gate.order_lock:
+                    gate.cancel_order(prepared.create_cancel_request())
             else:
                 self.runtime.main.cancel_order(prepared.create_cancel_request(), name)
         elif kind in ("ctp", "qmt", "mock"):
@@ -333,9 +342,22 @@ class Orders:
                 if not oid or not oid.startswith(name + "."):
                     raise RuntimeError("NO_NATIVE_ID")
                 evidence.update(vt_orderid=oid, order_key=oid.split(".", 1)[1])
+        elif kind.startswith("binance"):
+            api = gate.trade_api if kind == "binance_spot" else gate.rest_api
+            with gate.order_lock:
+                if kind == "binance_portfolio":
+                    gate.portfolio.validate(prepared)
+                    if gate.portfolio.uncertain:
+                        raise RuntimeError("PORTFOLIO_RECOVERY_PENDING")
+                ref = key.split(":", 1)[1]
+                api.order_prefix, api.order_count = ref[:-1], 0
+                oid = gate.send_order(prepared)
+                if oid != name + "." + ref:
+                    raise RuntimeError("BINANCE_ORDER_ID_MISMATCH")
+                if kind == "binance_spot":
+                    evidence["vt_orderid"] = oid
         else:
-            adapter = gate.ib_orders if kind == "ib" else gate.spot_orders if kind == "binance_spot" else gate
-            adapter.place_prepared_order(prepared, key.rsplit(":", 1)[-1])
+            gate.ib_orders.place_prepared_order(prepared, key)
 
     @staticmethod
     def audit(db, request_id, code):
@@ -376,10 +398,12 @@ class Orders:
                 update = adapter.reconcile_intent(key, row["action"])
             if update is not None:
                 status, evidence["vt_orderid"] = update
+            elif kind == "binance_spot" and time() - datetime.fromisoformat(row["created"]).timestamp() > 20:
+                status = "UNKNOWN"
         elif key and status not in FINAL:
+            gate = gate.portfolio
             with gate.record_lock:
                 exchange = gate.records["orders"].get(key, {}).copy()
-                uncertain = key in gate.uncertain
             raw_state = exchange.get("status")
             if (
                 raw_state
@@ -392,14 +416,13 @@ class Orders:
                 evidence.update(exchange_status=raw_state, exchange_order_id=exchange.get("orderId"))
             elif (
                 status == "UNKNOWN"
-                or uncertain
-                and time() - datetime.fromisoformat(row["created"]).timestamp() > 20
+                or time() - datetime.fromisoformat(row["created"]).timestamp() > 20
             ):
                 status = "UNKNOWN"
                 symbol, client = key.split(":", 1)
                 # The gateway normally reconciles each pending order on its existing poll.
-                if not exchange and gate.stream_connected:
-                    gate.rest_api.query_one(symbol, client)
+                if not exchange and gate.rest.active:
+                    gate.query_one(symbol, client)
         if status != row["status"] or canonical(evidence) != row["evidence"]:
             db.execute(
                 "UPDATE intents SET status=?,evidence=? WHERE id=?", (status, canonical(evidence), row["id"])
@@ -480,6 +503,8 @@ class Orders:
                     return self.result(db, existing, gate)
                 except Exception:
                     return {"request_id": request_id, "state": "UNKNOWN"}
+            if action == "submit":
+                self.validate_order(kind, order)
             check()
             evidence, plan = self.plan(action, order, gate, kind)
             db.execute(

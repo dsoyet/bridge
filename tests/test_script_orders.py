@@ -17,8 +17,12 @@ def fixture(folder):
     base, gate, _ = setup_rpc(folder)
     gate.gateway_name = G
     gate.hedged = False
-    gate.prepare_order = Mock(return_value={"symbol": "PAIR"})
-    gate.place_prepared_order.side_effect = None
+    gate.one_way = lambda: gate.hedged is False
+    gate.portfolio = gate
+    gate.rest = SimpleNamespace(active=False)
+    gate.validate = Mock(return_value="PAIR")
+    gate.um_name_contract_map = {"PAIR": SimpleNamespace(symbol="PAIR")}
+    gate.send_order = Mock(side_effect=lambda req: G + "." + gate.rest_api.order_prefix + "1")
     runtime = base.runtime
     runtime.snapshots = SimpleNamespace(
         view=lambda *_: {"state": "live", "items": [dict(accountid="PORTFOLIO_USD", available=1000)]}
@@ -36,8 +40,8 @@ def order():
         order_type="LIMIT",
         price="1.25",
         volume="12",
-        time_in_force="GTX",
-        post_only=True,
+        time_in_force="GTC",
+        post_only=False,
         reduce_only=False,
     )
 
@@ -61,19 +65,18 @@ def test_execution_channel(tmp_path):
         assert a["state"] == "PENDING" and a["vt_orderid"].startswith(G + ".")
         assert send(order())["vt_orderid"] == a["vt_orderid"]
         assert send(order() | dict(volume="1"))["code"] == "CONFLICTING_CLIENT_ORDER_ID"
-        assert gate.prepare_order.call_args.args[0].extra == {"post_only": True}
-        gate.place_prepared_order.assert_called_once()
+        gate.send_order.assert_called_once()
         runtime.main.get_order = Mock(
             return_value=SimpleNamespace(
                 gateway_name=G,
                 is_active=lambda: True,
-                orderid="manual",
+                orderid="PAIR:manual", symbol="PAIR",
                 create_cancel_request=lambda: "native",
             )
         )
         gate.cancel_order = Mock()
         key = uuid4().hex
-        assert send({"account": "PORTFOLIO_USD", "vt_orderid": G + ".manual"}, "cancel_order")["gateway_received"]
+        assert send({"account": "PORTFOLIO_USD", "vt_orderid": G + ".PAIR:manual"}, "cancel_order")["gateway_received"]
         gate.cancel_order.assert_called_once_with("native")
     finally:
         listener.close()
@@ -81,11 +84,10 @@ def test_execution_channel(tmp_path):
 
 def test_no_replay_and_native_parameters(tmp_path):
     runtime, gate, orders = fixture(tmp_path)
-    gate.place_prepared_order.side_effect = TimeoutError
+    gate.send_order.side_effect = TimeoutError
     key = uuid4().hex
     payload = order() | dict(
-        offset="CLOSE",
-        reduce_only=True,
+        offset="NONE",
         post_only=False,
         time_in_force=None,
         order_type="MARKET",
@@ -93,24 +95,25 @@ def test_no_replay_and_native_parameters(tmp_path):
     )
     assert orders.route("send_order", key, G, payload)["state"] == "UNKNOWN"
     assert Orders(runtime).route("send_order", key, G, payload)["state"] == "UNKNOWN"
-    gate.place_prepared_order.assert_called_once()
+    gate.send_order.assert_called_once()
     result = orders.operation(key, G, "PORTFOLIO_USD")
     gate.records["orders"][result["order_key"]] = dict(status="PARTIALLY_FILLED", orderId=123)
     assert orders.operation(key, G, "PORTFOLIO_USD")["state"] == "PARTIALLY_FILLED"
     assert orders.operation(key, G, "OTHER")["state"] == "UNKNOWN"
-    assert gate.prepare_order.call_args.args[0].offset.name == "CLOSE"
-    assert capabilities(runtime, G)["reduce_only"]
+    assert not capabilities(runtime, G)["reduce_only"]
+    with pytest.raises(ValueError, match="REDUCE_ONLY_UNSUPPORTED"):
+        orders.route("send_order", uuid4().hex, G, payload | dict(offset="CLOSE", reduce_only=True))
+    with pytest.raises(ValueError, match="POST_ONLY_UNSUPPORTED"):
+        orders.route("send_order", uuid4().hex, G, order() | dict(post_only=True,time_in_force="GTX"))
     gate.hedged = True
-    with pytest.raises(ValueError, match="ONE_WAY"):
+    with pytest.raises(ValueError, match="HEDGE_MODE_TRADING_UNSUPPORTED"):
         orders.route("send_order", uuid4().hex, G, payload)
-    orders.route("send_order", uuid4().hex, G, payload | {"reduce_only": False})
-    assert gate.prepare_order.call_args.args[0].offset.name == "CLOSE"
-    gate.place_prepared_order.reset_mock()
+    gate.send_order.reset_mock()
     gate.hedged = False
-    gate.prepare_order.side_effect = ValueError("INVALID_PRICE_TICK_OR_RANGE")
+    gate.validate.side_effect = ValueError("INVALID_PRICE_TICK_OR_RANGE")
     with pytest.raises(ValueError, match="INVALID_PRICE"):
         orders.route("send_order", uuid4().hex, G, order())
-    gate.place_prepared_order.assert_not_called()
+    gate.send_order.assert_not_called()
 
 
 @pytest.mark.parametrize("actor", ["bridge", "scripttrader"])
@@ -127,7 +130,7 @@ def test_historical_request_keeps_actor_and_does_not_replay(tmp_path, actor):
     assert restored.route("send_order", key, G, order())["state"] == "FILLED"
     with pytest.raises(PermissionError, match="CONFLICTING_CLIENT_ORDER_ID"):
         restored.route("send_order", key, G, order() | {"price": "2"})
-    gate.place_prepared_order.assert_called_once()
+    gate.send_order.assert_called_once()
     with closing(restored.connect()) as db:
         assert tuple(
             db.execute("SELECT actor,code FROM audit WHERE request_id=? ORDER BY rowid DESC", (key,)).fetchone()
@@ -139,11 +142,11 @@ def test_final_check_after_preparation_blocks_dispatch(tmp_path):
 
     def interrupt(req):
         runtime.policy.allow_trading = False
-        return {"symbol": "PAIR"}
+        return "PAIR"
 
-    gate.prepare_order.side_effect = interrupt
+    gate.validate.side_effect = interrupt
     key = uuid4().hex
     assert orders.route("send_order", key, G, order())["state"] == "UNKNOWN"
     runtime.policy.allow_trading = True
     assert orders.route("send_order", key, G, order())["state"] == "UNKNOWN"
-    gate.place_prepared_order.assert_not_called()
+    gate.send_order.assert_not_called()

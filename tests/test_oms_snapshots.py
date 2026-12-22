@@ -160,10 +160,10 @@ def test_ctp_matches_request_and_only_accepts_successful_final_fragment(tmp_path
         runtime.close()
 
 
-def test_portfolio_deduplicated_read_keeps_the_accepted_callback(tmp_path, monkeypatch):
+def test_portfolio_only_current_complete_batches_publish(tmp_path, monkeypatch):
     import pytest
     pytest.importorskip("vnpy_binance")
-    from bridge.binance_portfolio import RestApi
+    from vnpy_binance.portfolio_gateway import RestApi
 
     requested = []
 
@@ -181,11 +181,14 @@ def test_portfolio_deduplicated_read_keeps_the_accepted_callback(tmp_path, monke
         rest.query_account()
         rest.query_account()
         rest.query_position()
-        assert len(requested) == 2
+        assert len(requested) == 6
         payload = dict(accountEquity=20, totalAvailableBalance=12, actualEquity=20,
                        accountInitialMargin=1, accountMaintMargin=1, accountStatus="NORMAL")
-        requested[0].callback(payload, requested[0])
-        requested[1].callback([], requested[1])
+        requested[2].callback(payload, requested[2])
+        requested[0].callback(dict(payload, totalAvailableBalance=1), requested[0])
+        requested[5].callback([], requested[5])
+        assert not runtime.status.snapshot()["PORTFOLIO"]["positions_initialized"]
+        requested[4].callback([], requested[4])
         wait_for(lambda: all(runtime.snapshots.view("PORTFOLIO", table)["snapshot_at"]
                              for table in ("accounts", "positions")))
         account = runtime.snapshots.view("PORTFOLIO", "accounts")

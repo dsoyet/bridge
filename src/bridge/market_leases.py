@@ -16,6 +16,16 @@ def market_limits(config):
     return result
 
 
+def market_connected(row, vt_symbol):
+    if row["kind"] == "binance_portfolio":
+        from vnpy_binance.portfolio_gateway import get_market_type
+
+        market = get_market_type(vt_symbol.split(".")[0]).value
+        if market != "um":
+            return row.get(market + "_market_data_connected", False)
+    return row["market_data_connected"]
+
+
 class MarketLeases:
     def __init__(self, runtime):
         self.runtime = runtime
@@ -32,7 +42,7 @@ class MarketLeases:
         contract = runtime.contract(name, vt_symbol)
         if contract is None or contract.gateway_name != name:
             raise ValueError("CONTRACT_NOT_AVAILABLE")
-        if not runtime.status.snapshot()[name]["market_data_connected"]:
+        if not market_connected(runtime.status.snapshot()[name], vt_symbol):
             raise RuntimeError("MARKET_DISCONNECTED")
         key = name, vt_symbol
         if require_release and not callable(getattr(gateway, "unsubscribe", None)):

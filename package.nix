@@ -28,7 +28,7 @@ py.buildPythonApplication {
   pythonImportsCheck = [
     "bridge" "bridge.cli" "bridge.rpc" "bridge.service"
   ] ++ lib.optionals withIB [ "vnpy_ib" "ibapi" ]
-    ++ lib.optionals withBinance [ "bridge.binance_portfolio" "vnpy_rest" "vnpy_websocket" ];
+    ++ lib.optionals withBinance [ "vnpy_binance.portfolio_gateway" "vnpy_binance.spot_gateway" "bridge.portfolio" "vnpy_rest" "vnpy_websocket" ];
 
   meta.mainProgram = "bridge";
 }

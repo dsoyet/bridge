@@ -90,27 +90,13 @@ auto_connect = true
 "交易账户" = "EXAMPLE"
 
 [[server.gateways]]
-name = "SPOT"
-kind = "binance_spot"
+name = "BINANCE_LIVE"
+kind = "binance"
 enabled = false
 auto_connect = true
 [server.gateways.setting]
-"API Key" = "EXAMPLE"
-"API Secret" = "EXAMPLE"
-Server = "REAL"
-"Kline Stream" = "False"
-"Proxy Host" = ""
-"Proxy Port" = 0
-
-[[server.gateways]]
-name = "PM"
-kind = "binance_portfolio"
-enabled = false
-auto_connect = true
-[server.gateways.setting]
-"API Key" = "EXAMPLE"
-"API Secret" = "EXAMPLE"
-Server = "REAL"
-"Kline Stream" = "False"
-"Proxy Host" = ""
-"Proxy Port" = 0
+api_key = "EXAMPLE"
+api_secret = "EXAMPLE"
+# Override only to preserve existing gateway IDs.
+# spot_name = "SPOT"
+# portfolio_name = "PM"

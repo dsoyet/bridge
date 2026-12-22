@@ -11,7 +11,7 @@ from copy import copy
 from filelock import FileLock
 
 from .bootstrap import prepare
-from .market_leases import MarketLeases
+from .market_leases import MarketLeases, market_connected
 from .safety import Policy, wrap
 from .status import Status
 from .income import IncomeLedger, TYPES
@@ -123,6 +123,8 @@ class Runtime:
             for entry in cfg["gateways"]:
                 if not entry.get("enabled"):
                     continue
+                if "logical_name" in entry:
+                    self.status.update(entry["name"], logical_name=entry["logical_name"])
                 gateway = self.main.add_gateway(gateway_class(entry["kind"]), entry["name"])
                 if entry["kind"] == "ib":
                     gateway.api.data_filepath = str(self.root / ".vntrader" / "ib_contract_data.db")
@@ -159,7 +161,7 @@ class Runtime:
                                     snapshot_path,
                                     entry["name"],
                                     api_key,
-                                    gateway.rest_api.income_page,
+                                    gateway.portfolio.income_page,
                                     income_online,
                                     logger,
                                     cfg,
@@ -247,7 +249,7 @@ class Runtime:
         can_release = callable(getattr(gateway, "unsubscribe", None))
         if (
             not row["network"]
-            or not row["market_data_connected"]
+            or not market_connected(row, vt_symbol)
             or row["state"] in {"DISABLED", "DISCONNECTED", "STOPPED"}
         ):
             state = "disconnected"
@@ -320,8 +322,6 @@ class Runtime:
         try:
             setting = dict(entry.get("setting", {}))
             self.policy.remember(setting)
-            if entry["kind"] == "binance_portfolio":
-                setting["Enable Portfolio Trading"] = self.policy.allow_trading
             if entry["kind"] == "qmt":
                 setting["enable_trading"] = self.policy.allow_trading
             self.main.gateways[name].source_account = (
@@ -384,7 +384,7 @@ class Runtime:
             if gate is not None and row["authenticated"]:
                 row["trading_account"] = trading_account(gate, row["kind"])
             if row["kind"] == "binance_portfolio" and gate is not None:
-                history, synced = gate.trade_history_status()
+                history, synced = gate.portfolio.trade_history_status()
                 initialized = bool(history) and all(item["synchronized"] for item in history.values())
                 count = sum(item["available_count"] for item in history.values())
                 if initialized:
@@ -396,8 +396,8 @@ class Runtime:
                 else:
                     history_state = "not_synchronized"
                 row.update(
-                    trading_enabled=gate.trading_enabled and self.policy.allow_trading,
-                    uncertain_order_count=len(gate.uncertain),
+                    trading_enabled=self.policy.allow_trading,
+                    uncertain_order_count=len(gate.portfolio.uncertain),
                     trade_history_scope="tracked_um_symbols; initial_24h_then_persisted_cursor",
                     trade_history_synced_symbols=synced,
                     trade_history=history,

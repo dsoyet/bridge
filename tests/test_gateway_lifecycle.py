@@ -230,7 +230,10 @@ def test_binance_native_empty_query_clears_prior_position(tmp_path):
             )
         )
         wait_for(lambda: len(runtime.main.get_all_positions()) == 1)
-        gateway.rest_api.on_query_position([], None)
+        gateway.rest_api.query_position()
+        for _ in range(2):
+            req = gateway.rest_api.queue.get_nowait()
+            req.callback([], req)
         wait_for(lambda: runtime.main.get_all_positions()[0].volume == 0)
         assert runtime.status.snapshot()[gateway.gateway_name]["positions_initialized"]
     finally:
@@ -250,8 +253,8 @@ def test_actual_binance_contract_callbacks_separate_spot_and_perpetual(tmp_path)
         runtime.main.gateways["BINANCE_SPOT_LIVE"].rest_api.on_query_contract(
             {"symbols": [data]}, None
         )
-        runtime.main.gateways["BINANCE_PM_LIVE"].rest_api.on_query_contract(
-            {"symbols": [dict(data, contractType="PERPETUAL")]}, None
+        runtime.main.gateways["BINANCE_PM_LIVE"].rest_api.on_query_um_contract(
+            {"symbols": [dict(data, contractType="PERPETUAL")]}
         )
         wait_for(lambda: len(runtime.main.get_all_contracts()) == 2)
         assert {c.vt_symbol for c in runtime.main.get_all_contracts()} == {

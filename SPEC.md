@@ -113,7 +113,13 @@ bridge/
 
 特别注意：
 
-- Binance Portfolio Margin 原生接口适配。
+- Binance 使用 vnpy_binance 的 BinanceSpotGateway 和 BinancePortfolioGateway。
+  一个 binance 配置用 api_key、api_secret 同时启用两者，保留独立的市场标识、
+  账户、权限和同步证据，以及已有历史记录和请求幂等性。
+  只开放通过交易保护检查的现货和单向 U 本位交易。币本位和全仓杠杆只读。
+  不修改账户持仓模式，不支持的订单语义必须明确拒绝。
+  get_wallet_balances 通过官方只读钱包接口查询各钱包和总估值（默认 USDT），
+  独立于交易账户权益与 OMS 余额，返回查询状态和时间。
 - QMT 的 CFQuant 接入。
 - IBKR 账户及委托状态同步。
 - CTP 合约、持仓及平今昨处理。

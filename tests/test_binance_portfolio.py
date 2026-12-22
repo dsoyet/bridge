@@ -1,480 +1,200 @@
-import math
+from time import monotonic
 from types import SimpleNamespace
-
 import pytest
-from vnpy.event import EventEngine
-from vnpy.trader.constant import Direction, Exchange, Product
-from vnpy.trader.object import ContractData
-pytest.importorskip("vnpy_binance")
-from vnpy_rest import Request  # noqa: E402
 
-from bridge.binance_portfolio import BinancePortfolioGateway, PAPI, PUBLIC  # noqa: E402
+from conftest import Runtime, configuration, wait_for
+from bridge.orders import Orders
+from bridge.config import validate
+from vnpy.trader.constant import Exchange
+
+PM = "BINANCE_PM_LIVE"
+SPOT = "BINANCE_SPOT_LIVE"
 
 
 @pytest.fixture
-def gateway():
-    return BinancePortfolioGateway(EventEngine(), "BINANCE_PORTFOLIO_LIVE")
-
-
-def test_papi_routes_and_public_requests_never_carry_keys(gateway):
-    api = gateway.rest_api
-    api.key, api.secret = "test-key", b"test-secret"
-    private = api.sign(Request("GET", "/papi/v1/account", None, None, None))
-    assert api.make_full_url(private.path).startswith(PAPI + "/papi/v1/account?")
-    assert private.headers["X-MBX-APIKEY"] == "test-key"
-    public = api.sign(Request("GET", "/fapi/v1/exchangeInfo", None, None, None))
-    assert api.make_full_url(public.path) == PUBLIC + "/fapi/v1/exchangeInfo"
-    assert not public.headers
-    for method, path in [
-        ("POST", "/papi/v1/um/order"),
-        ("PUT", "/papi/v1/um/leverage"),
-        ("GET", "/fapi/v3/account"),
-    ]:
-        with pytest.raises(PermissionError):
-            api.add_request(method, path, callback=lambda *args: None)
-    with pytest.raises(PermissionError):
-        gateway.send_order(None)
-    with pytest.raises(PermissionError):
-        gateway.cancel_order(None)
-
-
-def test_equity_units_negative_available_and_missing_available(gateway):
-    rows = []
-    gateway.on_account = rows.append
-    data = dict(
-        accountEquity="100",
-        actualEquity="120",
-        totalAvailableBalance="-5",
-        accountInitialMargin="40",
-        accountMaintMargin="20",
-        accountStatus="NORMAL",
-    )
-    gateway.rest_api.on_query_account(data, None)
-    account = rows[-1]
-    assert (account.balance, account.available, account.frozen) == (100, -5, 105)
-    assert account.quote_currency == "USD"
-    assert account.extra["actual_equity_usd"] == 120
-    assert account.extra["scope"] == "whole_portfolio_not_um_only"
-    data["totalAvailableBalance"] = ""
-    gateway.rest_api.on_query_account(data, None)
-    assert math.isnan(rows[-1].available)
-    assert rows[-1].extra["available_status"] == "unavailable"
-
-
-def test_hedged_positions_do_not_collapse_or_disappear(gateway):
-    gateway.on_contract(
-        ContractData(
-            symbol="BTCUSDT_SWAP_BINANCE",
-            name="BTCUSDT",
-            exchange=Exchange.GLOBAL,
-            product=Product.SWAP,
-            size=1,
-            pricetick=0.1,
-            gateway_name=gateway.gateway_name,
+def gateway(tmp_path):
+    pytest.importorskip("vnpy_binance")
+    cfg = configuration(tmp_path, native=(1, 2))
+    cfg["gateways"] = [
+        dict(
+            name="BINANCE_LIVE",
+            kind="binance",
+            enabled=True,
+            auto_connect=True,
+            setting=dict(api_key="example", api_secret="secret"),
         )
-    )
-    rows = []
-    gateway.on_position = rows.append
-    base = dict(
-        symbol="BTCUSDT", entryPrice="60000", unRealizedProfit="12", markPrice="61000"
-    )
-    gateway.rest_api.on_query_position(
-        [
-            dict(base, positionSide="LONG", positionAmt=".1"),
-            dict(base, positionSide="SHORT", positionAmt="-.2"),
-            dict(base, positionSide="BOTH", positionAmt="-.3"),
-        ],
-        None,
-    )
-    assert [(p.direction, p.volume) for p in rows] == [
-        (Direction.LONG, 0.1),
-        (Direction.SHORT, 0.2),
-        (Direction.NET, -0.3),
     ]
-    assert len({p.vt_positionid for p in rows}) == 3
-    assert rows[1].extra["signed_quantity"] == -0.2
-    with pytest.raises(ValueError, match="UNKNOWN_POSITION_CONTRACT"):
-        gateway.rest_api.on_query_position(
-            [dict(base, symbol="UNKNOWN", positionSide="BOTH", positionAmt="1")], None
-        )
-
-
-def test_poll_queue_dedup_and_timeout(gateway):
-    api = gateway.rest_api
-    api.query_account()
-    api.query_account()
-    assert api.queue.qsize() == 1
-    calls = []
-
-    def respond(*args, **kwargs):
-        calls.append(kwargs["timeout"])
-        raise TimeoutError()
-
-    api.on_error = lambda *args: None
-    request = api.queue.get_nowait()
-    api.process_request(request, SimpleNamespace(request=respond))
-    assert calls == [10] and not api.pending
-    api.query_account()
-    assert api.queue.qsize() == 1
-
-
-def test_portfolio_native_rpc_snapshot_and_zero_reconciliation(tmp_path):
-    from conftest import configuration, wait_for
-    from bridge.service import Runtime
-
-    cfg = configuration(tmp_path, native=(2,))
-    cfg["gateways"][0].update(kind="binance_portfolio", name="BINANCE_PORTFOLIO_LIVE")
-    server = Runtime(cfg)
+    runtime = Runtime(validate(cfg, tmp_path / "server.toml"))
     try:
-        gateway = server.main.gateways["BINANCE_PORTFOLIO_LIVE"]
-        gateway.on_contract(
-            ContractData(
-                symbol="BTCUSDT_SWAP_BINANCE",
-                name="BTCUSDT",
-                exchange=Exchange.GLOBAL,
-                product=Product.SWAP,
-                size=1,
-                pricetick=0.1,
-                gateway_name=gateway.gateway_name,
+        pm, spot = (runtime.main.gateways[k] for k in (PM, SPOT))
+        data = dict(
+            symbol="QQQUSDT",
+            status="TRADING",
+            isSpotTradingAllowed=True,
+            quoteAsset="USDT",
+            filters=[
+                dict(filterType="PRICE_FILTER", minPrice="1", maxPrice="100", tickSize="0.1"),
+                dict(filterType="LOT_SIZE", minQty="1", maxQty="100", stepSize="1"),
+            ],
+        )
+        pm.rest_api.on_query_um_contract({"symbols": [dict(data, contractType="PERPETUAL")]})
+        pm.rest_api.on_query_cm_contract(
+            {"symbols": [dict(data, symbol="QQQUSD_PERP", contractType="PERPETUAL")]}
+        )
+        pm.rest_api.on_query_margin_contract({"symbols": [data]})
+        spot.rest_api.on_query_contract({"symbols": [data]}, None)
+        yield runtime
+    finally:
+        runtime.close()
+
+
+def test_wallet(gateway, monkeypatch):
+    from vnpy_binance import BinancePortfolioGateway, BinanceSpotGateway
+
+    assert type(gateway.main.gateways[PM]) is BinancePortfolioGateway
+    assert type(gateway.main.gateways[SPOT]) is BinanceSpotGateway
+    rest = gateway.main.gateways[SPOT].rest_api
+    query = gateway.rpc.get_wallet_balances
+    assert query("BINANCE_LIVE")["total"] is None
+    rows = [
+        dict(walletName="Earn", activate=True, balance="0.1"),
+        dict(walletName="Spot", activate=True, balance="0.2"),
+        dict(walletName="Futures", activate=False, balance="0"),
+    ]
+
+    def get(method, path, params, data, callback, **kwargs):
+        assert (method, path, params, data) == (
+            "GET",
+            "/sapi/v1/asset/wallet/balance",
+            {"quoteAsset": "USDT"},
+            {"signed": True},
+        )
+        callback(rows, None)
+
+    monkeypatch.setattr(rest, "add_request", get)
+    monkeypatch.setattr(rest, "active", True)
+    from bridge import Client
+
+    with Client("test", {"clients": {"test": gateway.cfg["rpc"]}}) as client:
+        result = client.get_wallet_balances("BINANCE_LIVE")
+    assert result["ok"] and result["total"] == "0.3" and not result["wallets"][2]["enabled"]
+
+    def timeout(*args, **kwargs):
+        raise TimeoutError("sensitive upstream error")
+
+    monkeypatch.setattr(rest, "add_request", timeout)
+    error = query(SPOT)
+    assert error["total"] is None and not error["ok"] and "sensitive" not in str(error)
+    monkeypatch.setattr(rest, "add_request", get)
+    rows[0]["balance"] = "NaN"
+    assert not query(SPOT)["ok"] and query(SPOT)["total"] is None
+
+
+def test_native_routing_and_recovery(gateway, monkeypatch, tmp_path):
+    pm, spot = (gateway.main.gateways[k] for k in (PM, SPOT))
+    gateway.policy.allow_trading = True
+    for name in (PM, SPOT):
+        gateway.status.update(
+            name,
+            network=True,
+            authenticated=True,
+            user_stream_connected=True,
+            market_data_connected=True,
+            account_initialized=True,
+            positions_initialized=True,
+            orders_initialized=True,
+        )
+    monkeypatch.setattr(
+        gateway.snapshots,
+        "view",
+        lambda *_: dict(state="live", items=[dict(accountid="PORTFOLIO_USD", available=100)]),
+    )
+    pm.portfolio.hedged = False
+    pm.portfolio.mode_at = monotonic()
+    pm.portfolio.account_normal = True
+    pm.portfolio.journal = tmp_path / "portfolio.json"
+    spot.spot_orders.account(dict(canTrade=True, balances=[dict(asset="USDT", free="100")]))
+    packets = []
+    spot.trade_api.send_packet = packets.append
+    orders = Orders(gateway)
+    payload = dict(
+        account="PORTFOLIO_USD",
+        vt_symbol="QQQUSDT_SWAP_BINANCE.GLOBAL",
+        direction="LONG",
+        offset="NONE",
+        order_type="LIMIT",
+        price="2.1",
+        volume="2",
+        time_in_force="GTC",
+        post_only=False,
+        reduce_only=False,
+    )
+    with pytest.raises(PermissionError, match="ACCOUNT_MISMATCH"):
+        orders.route("send_order", "ab" * 16, SPOT, payload)
+    margin = dict(payload, vt_symbol="QQQUSDT_SPOT_BINANCE.GLOBAL")
+    with pytest.raises(ValueError, match="MARKET_READ_ONLY"):
+        orders.route("send_order", "ac" * 16, PM, margin)
+    with pytest.raises(ValueError, match="MARKET_READ_ONLY"):
+        orders.route("send_order", "ad" * 16, PM, dict(payload, vt_symbol="QQQUSD_SWAP_BINANCE.GLOBAL"))
+    for _ in range(2):
+        result = orders.route("send_order", "aa" * 16, PM, payload)
+    req = pm.rest_api.queue.get_nowait()
+    assert req.path == "/papi/v1/um/order" and req.method == "POST"
+    assert pm.rest_api.queue.empty() and not packets
+    key = result["order_key"]
+    assert key == "QQQUSDT:" + req.params["newClientOrderId"]
+    row = dict(pm.portfolio.records["orders"][key], status="NEW", orderId=99)
+    req.callback(row, req)
+    wait_for(lambda: gateway.main.get_order(result["vt_orderid"]) is not None)
+    cancel = dict(account="PORTFOLIO_USD", vt_orderid=result["vt_orderid"])
+    for _ in range(2):
+        orders.route("cancel_order", "bb" * 16, PM, cancel)
+    delete = pm.rest_api.queue.get_nowait()
+    assert delete.method == "DELETE" and delete.params["origClientOrderId"] == row["clientOrderId"]
+    delete.callback(dict(row, status="CANCELED"), delete)
+    assert orders.operation("aa" * 16, PM, payload["account"])["state"] == "CANCELLED"
+    for _ in range(2):
+        result = orders.route("send_order", "cc" * 16, SPOT, dict(margin, account="SPOT_PRIMARY"))
+    assert [p["method"] for p in packets] == ["order.place"]
+    assert pm.rest_api.queue.empty()
+    assert packets[0]["params"]["newClientOrderId"] == result["vt_orderid"].split(".")[1]
+    client = result["vt_orderid"].split(".")[1]
+    spot.trade_api.on_packet(
+        dict(
+            event=dict(
+                e="executionReport",
+                s="QQQUSDT",
+                c=client,
+                C="",
+                X="NEW",
+                i=55,
+                o="LIMIT",
+                f="GTC",
+                S="BUY",
+                p="2.1",
+                q="2",
+                z="0",
+                E=1000,
+                l="0",
             )
         )
-        data = dict(
-            accountEquity="100",
-            actualEquity="110",
-            totalAvailableBalance="60",
-            accountInitialMargin="30",
-            accountMaintMargin="10",
-            accountStatus="NORMAL",
+    )
+    wait_for(lambda: gateway.main.get_order(result["vt_orderid"]) is not None)
+    for _ in range(2):
+        orders.route(
+            "cancel_order", "dd" * 16, SPOT, dict(account="SPOT_PRIMARY", vt_orderid=result["vt_orderid"])
         )
-        gateway.rest_api.on_query_account(data, None)
-        row = dict(
-            symbol="BTCUSDT",
-            positionSide="BOTH",
-            positionAmt="-.2",
-            entryPrice="60000",
-            unRealizedProfit="12",
-            markPrice="59000",
-        )
-        gateway.rest_api.on_query_position([row], None)
-        wait_for(lambda: len(server.main.get_all_positions()) == 1)
-        snap = server.rpc.get_gateway_snapshot(gateway.gateway_name)
-        assert snap["accounts"][0].source_currency == "USD"
-        assert snap["accounts"][0].extra["actual_equity_usd"] == 110
-        assert snap["positions"][0].volume == -0.2
-        gateway.rest_api.on_query_position([], None)
-        wait_for(lambda: server.main.get_all_positions()[0].volume == 0)
-        assert not server.status.snapshot()[gateway.gateway_name][
-            "user_stream_connected"
-        ]
-    finally:
-        server.close()
-
-
-def armed_gateway(gateway):
-    from bridge.safety import Policy
-
-    gateway.policy = Policy(True)
-    gateway.trading_enabled = True
-    gateway.stream_connected = True
-    gateway.hedged = True
-    gateway.on_contract(
-        ContractData(
-            symbol="QQQUSDT_SWAP_BINANCE",
-            name="QQQUSDT",
-            exchange=Exchange.GLOBAL,
-            product=Product.SWAP,
-            size=1,
-            pricetick=0.01,
-            gateway_name=gateway.gateway_name,
-        )
+    assert len(packets) == 2 and packets[1]["method"] == "order.cancel"
+    assert packets[1]["params"]["orderId"] == 55
+    pm.portfolio.recover()
+    req = pm.rest_api.queue.get_nowait()
+    assert req.method == "GET" and req.path.endswith("/userTrades")
+    req.callback(
+        [dict(symbol="QQQUSDT", id=42, orderId=99, side="BUY", price="2.1", qty="1", time=1000)], req
     )
-    gateway.rules["QQQUSDT"] = dict(
-        status="TRADING",
-        filters=[
-            dict(
-                filterType="PRICE_FILTER",
-                minPrice=".01",
-                maxPrice="20000",
-                tickSize=".01",
-            ),
-            dict(filterType="LOT_SIZE", minQty=".01", maxQty="20000", stepSize=".01"),
-            dict(
-                filterType="MARKET_LOT_SIZE",
-                minQty=".01",
-                maxQty="2000",
-                stepSize=".01",
-            ),
-            dict(filterType="MIN_NOTIONAL", notional="5"),
-        ],
-    )
-    return gateway
-
-
-def request_for(direction=None, offset=None, volume=0.01, price=660):
-    from vnpy.trader.constant import Offset, OrderType
-    from vnpy.trader.object import OrderRequest
-
-    return OrderRequest(
-        symbol="QQQUSDT_SWAP_BINANCE",
-        exchange=Exchange.GLOBAL,
-        direction=direction or Direction.LONG,
-        offset=offset or Offset.OPEN,
-        type=OrderType.LIMIT,
-        price=price,
-        volume=volume,
-    )
-
-
-def test_prepare_post_only_and_reduce_only_without_sending(gateway):
-    from vnpy.trader.constant import Offset
-
-    gateway = armed_gateway(gateway)
-    gateway.hedged = False
-    order = request_for(direction=Direction.SHORT, offset=Offset.CLOSE)
-    order.extra = {"post_only": True}
-    params = gateway.prepare_order(order)
-    assert params["timeInForce"] == "GTX" and params["reduceOnly"] == "true"
-    assert gateway.rest_api.queue.empty()
-    with pytest.raises(ValueError, match="PRICE_TICK"):
-        gateway.prepare_order(request_for(price=660.001))
-    with pytest.raises(ValueError, match="QUANTITY_STEP"):
-        gateway.prepare_order(request_for(volume=0.011))
-    gateway.stream_connected = False
-    with pytest.raises(RuntimeError, match="NOT_READY"):
-        gateway.prepare_order(order)
-
-
-def test_hedge_order_cancel_wire_and_durable_intent(gateway, tmp_path):
-    from vnpy.trader.constant import Offset
-    from vnpy.trader.object import CancelRequest
-
-    gateway = armed_gateway(gateway)
-    gateway.journal = tmp_path / "journal.json"
-    oid = gateway.send_order(request_for())
-    wire = gateway.rest_api.queue.get_nowait()
-    assert wire.method == "POST" and wire.path == "/papi/v1/um/order"
-    assert wire.params["positionSide"] == "LONG" and "reduceOnly" not in wire.params
-    key = oid.split(".", 1)[1]
-    import json
-
-    assert json.loads(gateway.journal.read_text())["orders"][key]["status"] == "PENDING"
-    assert key in gateway.uncertain
-    with pytest.raises(RuntimeError, match="RECOVERY_NOT_READY"):
-        gateway.send_order(request_for())
-    row = dict(gateway.records["orders"][key], status="NEW", orderId=123, updateTime=1)
-    gateway.accept_order(row, "test")
-    assert key not in gateway.uncertain
-    gateway.cancel_order(
-        CancelRequest(
-            orderid=key, symbol="QQQUSDT_SWAP_BINANCE", exchange=Exchange.GLOBAL
-        )
-    )
-    cancel = gateway.rest_api.queue.get_nowait()
-    assert (
-        cancel.method == "DELETE"
-        and cancel.params["origClientOrderId"] == row["clientOrderId"]
-    )
-    assert gateway.records["orders"][key]["status"] == "NEW"
-    wire = gateway.send_order(
-        request_for(direction=Direction.SHORT, offset=Offset.CLOSE)
-    )
-    close = gateway.rest_api.queue.get_nowait()
-    assert close.params["side"] == "SELL" and close.params["positionSide"] == "LONG"
-
-
-def test_native_price_and_quantity_rules_and_account_mutations(gateway):
-    gateway = armed_gateway(gateway)
-    for kwargs in [
-        dict(volume=0.005),
-        dict(volume=20001),
-        dict(price=660.001),
-        dict(price=20001),
-    ]:
-        with pytest.raises((ValueError, PermissionError)):
-            gateway.send_order(request_for(**kwargs))
-    assert gateway.prepare_order(request_for(volume=0.02, price=1200))["quantity"] == "0.02"
-    for method, path in [
-        ("POST", "/papi/v1/um/leverage"),
-        ("POST", "/papi/v1/um/positionSide/dual"),
-        ("DELETE", "/papi/v1/um/allOpenOrders"),
-    ]:
-        with pytest.raises(PermissionError):
-            gateway.rest_api.add_request(method, path)
-    gateway.trading_enabled = False
-    with pytest.raises(PermissionError):
-        gateway.send_order(request_for())
-
-
-def test_ws_trade_dedup_terminal_monotonicity_and_market_filter(gateway):
-    gateway = armed_gateway(gateway)
-    orders = []
-    trades = []
-    gateway.on_order = orders.append
-    gateway.on_trade = trades.append
-    packet = {
-        "e": "ORDER_TRADE_UPDATE",
-        "fs": "UM",
-        "E": 1000,
-        "o": dict(
-            s="QQQUSDT",
-            c="abc",
-            i=123,
-            S="BUY",
-            ps="LONG",
-            o="LIMIT",
-            f="GTC",
-            p="660",
-            q=".01",
-            z=".01",
-            X="FILLED",
-            T=1000,
-            x="TRADE",
-            l=".01",
-            t=7,
-            L="660",
-            n=".0033",
-            N="USDT",
-            rp="0",
-        ),
-    }
-    gateway.user_api.on_packet(packet)
-    gateway.user_api.on_packet(packet)
-    assert len(trades) == 1 and trades[0].tradeid == "QQQUSDT:7"
-    assert (
-        trades[0].orderid == "QQQUSDT:abc" and trades[0].extra["commission"] == ".0033"
-    )
-    gateway.accept_order(
-        dict(
-            gateway.records["orders"]["QQQUSDT:abc"],
-            status="NEW",
-            executedQty="0",
-            updateTime=2000,
-        ),
-        "late_rest",
-    )
-    assert gateway.records["orders"]["QQQUSDT:abc"]["status"] == "FILLED"
-    packet["fs"] = "CM"
-    gateway.user_api.on_packet(packet)
-    assert len(trades) == 1
-    # Simulated REST duplicate shares precisely the same symbol/trade identity.
-    gateway.accept_trade(
-        dict(
-            symbol="QQQUSDT",
-            clientOrderId="abc",
-            orderId=123,
-            id=7,
-            side="BUY",
-            positionSide="LONG",
-            price="660",
-            qty=".01",
-            time=1000,
-        ),
-        "rest",
-    )
-    assert len(trades) == 1
-
-
-def test_timeout_keeps_unknown_order_and_never_resends(gateway):
-    gateway = armed_gateway(gateway)
-    oid = gateway.send_order(request_for())
-    key = oid.split(".", 1)[1]
-    request = gateway.rest_api.queue.get_nowait()
-    gateway.rest_api.mutation_error(TimeoutError, TimeoutError(), None, request)
-    queued = gateway.rest_api.queue.get_nowait()
-    assert queued.method == "GET" and queued.path == "/papi/v1/um/order"
-    assert key in gateway.uncertain
-    assert gateway.records["orders"][key]["status"] == "PENDING"
-    with pytest.raises(RuntimeError):
-        gateway.send_order(request_for())
-
-
-def test_recovery_replays_native_records_and_pages_trades(gateway):
-    gateway = armed_gateway(gateway)
-    row = dict(
-        symbol="QQQUSDT",
-        clientOrderId="recovered",
-        orderId=55,
-        status="NEW",
-        side="BUY",
-        positionSide="LONG",
-        type="LIMIT",
-        timeInForce="GTC",
-        price="650",
-        origQty=".01",
-        executedQty="0",
-        time=1000,
-    )
-    gateway.records["orders"]["QQQUSDT:recovered"] = row
-    orders = []
-    gateway.on_order = orders.append
-    gateway.recover()
-    assert orders[0].orderid == "QQQUSDT:recovered"
-    assert not gateway.uncertain
-    requests = list(gateway.rest_api.queue.queue)
-    assert all(r.method == "GET" for r in requests)
-    assert any(r.path == "/papi/v1/um/userTrades" for r in requests)
-
-
-def test_papi_policy_write_allowlist():
-    from bridge.safety import Policy, TradingDisabled
-
-    for method in ["POST", "DELETE"]:
-        with pytest.raises(TradingDisabled):
-            Policy(False).rest(method, "/papi/v1/um/order")
-        Policy(True).rest(method, "/papi/v1/um/order")
-    with pytest.raises(TradingDisabled):
-        Policy(True).rest("PUT", "/papi/v1/um/order")
-    with pytest.raises(TradingDisabled):
-        Policy(True).rest("POST", "/papi/v1/um/leverage")
-
-
-def test_oneway_close_and_hedge_ambiguous_offset(gateway):
-    from vnpy.trader.constant import Offset
-
-    gateway = armed_gateway(gateway)
-    gateway.hedged = False
-    gateway.send_order(request_for(offset=Offset.CLOSE))
-    wire = gateway.rest_api.queue.get_nowait()
-    assert wire.params["positionSide"] == "BOTH" and wire.params["reduceOnly"] == "true"
-    gateway.uncertain.clear()
-    gateway.hedged = True
-    req = request_for()
-    req.offset = Offset.NONE
-    with pytest.raises(ValueError, match="HEDGE_MODE"):
-        gateway.send_order(req)
-
-
-def test_trade_recovery_paginates_and_persists_cursor(gateway):
-    gateway = armed_gateway(gateway)
-    gateway.accept_trade = lambda *args: None
-    rows = [dict(id=i) for i in range(1000)]
-    gateway.rest_api.on_trades(rows, SimpleNamespace(extra={"symbol": "QQQUSDT"}))
-    request = gateway.rest_api.queue.get_nowait()
-    assert request.params["fromId"] == 1000
-    assert gateway.records["cursors"]["QQQUSDT"] == 999
-    gateway.rest_api.on_trades([], SimpleNamespace(extra={"symbol": "QQQUSDT"}))
-    assert "QQQUSDT" in gateway.trade_sync
-
-
-def test_native_binance_subscriptions_deduplicate_and_restore(gateway):
-    from vnpy.trader.object import SubscribeRequest
-
-    gateway = armed_gateway(gateway)
-    market = gateway.md_api
-    market.kline_stream = False
-    packets = []
-    market.send_subscribe_packet = lambda api, channels: packets.append((api, list(channels))) if channels else None
-    req = SubscribeRequest("QQQUSDT_SWAP_BINANCE", Exchange.GLOBAL)
-    gateway.subscribe(req)
-    gateway.subscribe(req)
-    market.subscribe_new_channels()
-    assert len(packets) == 2
-    assert all(len(channels) == len(set(channels)) for _, channels in packets)
-    baseline = dict(packets)
-    packets.clear()
-    market.on_connected()
-    market.public_api.on_connected()
-    assert dict(packets) == baseline
+    assert pm.portfolio.records["cursors"] == {"QQQUSDT": 42}
+    wait_for(lambda: len(gateway.main.get_all_trades()) == 1)
+    assert gateway.main.get_all_trades()[0].orderid == key
 
 
 def test_portfolio_cold_depth_and_resubscribe_without_a_ticker(gateway):
@@ -482,24 +202,20 @@ def test_portfolio_cold_depth_and_resubscribe_without_a_ticker(gateway):
 
     from vnpy.trader.object import SubscribeRequest
 
-    from bridge.gateways import add_binance_market_unsubscribe
-
-    gateway = armed_gateway(gateway)
-    market = gateway.md_api
+    gateway = gateway.main.gateways[PM]
+    market = gateway.um_md_api
     market.kline_stream = False
     packets, ticks = [], []
     gateway.on_tick = ticks.append
     for connection in (market, market.public_api):
         connection.wsapp = SimpleNamespace(sock=SimpleNamespace(connected=True))
         connection.send_packet = packets.append
-    add_binance_market_unsubscribe(gateway)
     req = SubscribeRequest("QQQUSDT_SWAP_BINANCE", Exchange.GLOBAL)
     event_time = 1790000000000
     packet = {"stream": "qqqusdt@depth10", "data": {"E": event_time, "b": [["20", "1"]], "a": [["21", "2"]]}}
     for cycle in range(2):
         gateway.subscribe(req)
         gateway.subscribe(req)
-        market.subscribe_new_channels()
         assert [p["method"] for p in packets] == ["SUBSCRIBE", "SUBSCRIBE"]
         market.public_api.on_packet(packet)
         tick = ticks[-1]
@@ -514,32 +230,91 @@ def test_portfolio_cold_depth_and_resubscribe_without_a_ticker(gateway):
         packets.clear()
 
 
-def test_trade_history_explicit_track_empty_failure_and_server_id(gateway):
-    gateway = armed_gateway(gateway)
-    emitted = []
-    gateway.on_trade = emitted.append
-    contract = gateway.get_contract_by_name("QQQUSDT")
-    assert gateway.trade_history_status() == ({}, [])
-    gateway.track_trade_history(contract)
-    gateway.track_trade_history(contract)
-    queued = gateway.rest_api.queue.get_nowait()
-    assert gateway.rest_api.queue.empty()
-    assert queued.params["endTime"] - queued.params["startTime"] == 24 * 60 * 60 * 1000
-    assert gateway.trade_history_status()[0][contract.vt_symbol]["sync_in_progress"]
-    queued.on_failed(429, queued)
-    assert gateway.trade_history_status()[0][contract.vt_symbol]["state"] == "failed"
-    gateway.rest_api.pending.clear()
-    gateway.rest_api.query_trades(contract.name)
-    queued = gateway.rest_api.queue.get_nowait()
-    gateway.rest_api.on_trades([], queued)
-    assert gateway.trade_history_status()[0][contract.vt_symbol]["state"] == "synchronized_empty"
-    row = dict(
-        symbol="QQQUSDT", id=99, orderId=902, price="500", qty=".05",
-        side="BUY", positionSide="BOTH", time=1770000000000,
+def test_portfolio_reconnect_and_hedge_snapshot(gateway):
+    gate = gateway.main.gateways[PM]
+    gate.user_api.on_disconnected(1000, "ignored")
+    assert not gateway.status.snapshot()[PM]["user_stream_connected"]
+    gate.user_api.on_connected()
+    requests = list(gate.rest_api.queue.queue)
+    assert requests and all(r.method == "GET" for r in requests)
+    for r in requests:
+        if r.path.endswith("/positionSide/dual"):
+            r.callback({"dualSidePosition": True}, r)
+        elif r.path.endswith("/positionRisk"):
+            data = (
+                [
+                    dict(
+                        symbol="QQQUSDT",
+                        positionSide=side,
+                        positionAmt=amount,
+                        entryPrice="1",
+                        unRealizedProfit="0",
+                    )
+                    for side, amount in (("LONG", "2"), ("SHORT", "-3"))
+                ]
+                if "/um/" in r.path
+                else []
+            )
+            r.callback(data, r)
+    assert gate.portfolio.hedged and not gateway.snapshot()["gateways"][PM]["trading_ready"]
+    wait_for(lambda: len(gateway.main.get_all_positions()) == 2)
+    assert {p.direction.name: p.volume for p in gateway.main.get_all_positions()} == {"LONG": 2, "SHORT": 3}
+    gate.user_api.on_packet({"e": "listenKeyExpired"})
+    assert not gateway.status.snapshot()[PM]["user_stream_connected"]
+
+
+def test_replay_existing_journal(gateway):
+    import hashlib
+    import json
+
+    gate = gateway.main.gateways[PM]
+    pm = gate.portfolio
+    settings = gateway.entry(PM)["setting"]
+    path = gateway.root / ".vntrader" / ("portfolio-" + PM + ".json")
+    order = dict(
+        symbol="QQQUSDT",
+        clientOrderId="old",
+        orderId=45,
+        status="FILLED",
+        side="BUY",
+        type="LIMIT",
+        timeInForce="GTX",
+        price="1",
+        origQty="1",
+        executedQty="1",
+        time=1000,
     )
-    gateway.accept_trade(row, "rest_recovery")
-    gateway.accept_trade(dict(row, clientOrderId="other"), "private_ws")
-    assert len(emitted) == 1 and emitted[0].tradeid == "QQQUSDT:99"
-    assert emitted[0].orderid == "QQQUSDT:exchange:902"
-    assert emitted[0].extra["order_reference"] == "exchange_order_id"
-    assert gateway.trade_history_status()[0][contract.vt_symbol]["available_count"] == 1
+    trade = dict(symbol="QQQUSDT", orderId=45, id=77, side="BUY", price="1", qty="1", time=1000)
+    path.write_text(
+        json.dumps(
+            dict(
+                identity=hashlib.sha256(b"example").hexdigest(),
+                orders={"QQQUSDT:old": order},
+                trades={"QQQUSDT:77": trade},
+                cursors={"QQQUSDT": 77},
+            )
+        )
+    )
+    with pytest.raises(ValueError, match="MISMATCH"):
+        pm.connect(dict(settings, **{"API Key": "wrong"}))
+    pm.connect(settings)
+    pm.restore({"symbols": list(pm.rules.values())})
+    wait_for(lambda: gateway.main.get_trade(PM + ".QQQUSDT:77") is not None)
+    assert gateway.main.get_order(PM + ".QQQUSDT:old").status.name == "ALLTRADED"
+    req = gate.rest_api.queue.get_nowait()
+    assert req.method == "GET" and req.params["fromId"] == 78
+
+
+def test_incomplete_open_orders_are_not_ready(gateway):
+    gate = gateway.main.gateways[PM]
+    gate.rest_api.query_order()
+    requests = list(gate.rest_api.queue.queue)
+    assert len(requests) == 3
+    for req in reversed(requests):
+        req.callback([], req)
+        assert gateway.status.snapshot()[PM]["orders_initialized"] == ("/um/" in req.path)
+    gate.rest_api.query_order()
+    for req in list(gate.rest_api.queue.queue)[3:]:
+        rows = [dict(symbol="QQQUSDT", type="STOP", timeInForce="GTC")] if "/margin/" in req.path else []
+        req.callback(rows, req)
+    assert not gateway.status.snapshot()[PM]["orders_initialized"]

@@ -71,6 +71,7 @@ class CentralRpcEngine(RpcEngine):
         self.server.register(self.get_server_status)
         self.server.register(self.get_income_capability)
         self.server.register(self.get_income_history)
+        self.server.register(self.get_wallet_balances)
         self.server.register(self.get_market_data_state)
         self.server.register(self.acquire_market_data)
         self.server.register(self.renew_market_data)
@@ -217,6 +218,16 @@ class CentralRpcEngine(RpcEngine):
             "sources": sources,
             "preserves_other_types": supported,
         }
+
+    def get_wallet_balances(self, gateway, quote_asset="USDT"):
+        from .wallet import wallet_balances
+
+        runtime = self.main_engine.runtime
+        spot = next((entry["name"] for entry in runtime.cfg["gateways"]
+                     if entry["kind"] == "binance_spot" and gateway in (entry["name"], entry.get("logical_name"))
+                     and entry.get("setting", {}).get("Server") == "REAL"), None) if isinstance(gateway, str) else None
+        gate = self.main_engine.gateways.get(spot)
+        return wallet_balances(getattr(gate, "rest_api", None), quote_asset)
 
     def get_income_history(self, gateway, filters):
         if not isinstance(gateway, str):

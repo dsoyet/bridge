@@ -65,10 +65,6 @@ class Policy:
             and method.upper() in {"POST", "DELETE"}
         ):
             return
-        if self.allow_trading and re.fullmatch(
-            r"/(?:api|fapi|dapi)/v\d+/(?:order|batchOrders|allOpenOrders)", path
-        ):
-            return
         raise TradingDisabled("REST_MUTATION_DISABLED")
 
     def packet(self, packet):
@@ -109,6 +105,30 @@ def wrap(obj, method, check):
     setattr(obj, method, guarded)
 
 
+def require_verified_socket(api):
+    """vnpy_websocket.run forces CERT_NONE. Retain native handlers with verified TLS."""
+    import ssl
+    from websocket import WebSocketApp
+
+    def run():
+        api.wsapp = WebSocketApp(
+            api.host, header=api.header,
+            on_open=lambda ws: api.on_connected(),
+            on_close=lambda ws, code, msg: api.on_disconnected(code, msg),
+            on_message=lambda ws, message: api.on_message(message),
+            on_error=lambda ws, exc: api.on_error(exc),
+        )
+        if api.active:
+            api.wsapp.run_forever(
+                sslopt={"cert_reqs": ssl.CERT_REQUIRED, "check_hostname": True},
+                ping_interval=api.ping_interval, reconnect=1,
+                http_proxy_host=api.proxy_host, http_proxy_port=api.proxy_port,
+                proxy_type="http" if api.proxy_host else None,
+            )
+
+    api.run = run
+
+
 def protect(gateway, policy):
     for method in (
         "send_order",
@@ -143,7 +163,7 @@ def protect(gateway, policy):
             "exerciseOptions",
         ):
             wrap(client, method, policy.trading)
-    for name in ("rest_api", "trade_api", "user_api", "md_api"):
+    for name in ("rest_api", "trade_api", "user_api", "md_api", "um_md_api", "margin_md_api", "cm_md_api"):
         obj = getattr(gateway, name, None)
         if obj is None:
             continue
@@ -159,3 +179,7 @@ def protect(gateway, policy):
             wrap(obj, "request", check_rest)
         if hasattr(obj, "send_packet"):
             wrap(obj, "send_packet", lambda packet: policy.packet(packet))
+            if hasattr(gateway, "order_lock"):
+                require_verified_socket(obj)
+                if hasattr(obj, "public_api"):
+                    require_verified_socket(obj.public_api)

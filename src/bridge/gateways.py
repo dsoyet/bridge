@@ -64,7 +64,8 @@ def add_binance_market_unsubscribe(gateway):
     """Use vn.py's channel sets and WebSocket clients for market release."""
     from websocket import WebSocketConnectionClosedException
 
-    api = gateway.md_api
+    portfolio = hasattr(gateway, "um_md_api")
+    api = gateway.um_md_api if portfolio else gateway.md_api
     public = getattr(api, "public_api", None)
     mutex = RLock()
 
@@ -78,42 +79,13 @@ def add_binance_market_unsubscribe(gateway):
 
         setattr(obj, name, wrapped)
 
-    for name in ("subscribe", "subscribe_new_channels", "on_connected"):
-        serialize(api, name)
-    if public is not None:
+    for method in ("subscribe", "on_connected"):
+        serialize(api, method)
+    if portfolio:
+        from vnpy_binance.portfolio_gateway import get_market_type
         serialize(public, "on_connected")
-
-        def flush(connection, channels):
-            socket = getattr(getattr(connection, "wsapp", None), "sock", None)
-            if channels and socket and socket.connected:
-                try:
-                    api.send_subscribe_packet(connection, channels)
-                except WebSocketConnectionClosedException:
-                    return
-                channels.clear()
-
-        def flush_new():
-            with mutex:
-                flush(api, api.new_market_channels)
-                flush(public, api.new_public_channels)
-
-        subscribe = api.subscribe
-
-        def subscribe_and_flush(req):
-            with mutex:
-                subscribe(req)
-                flush_new()
-
-        api.subscribe = subscribe_and_flush
-        api.subscribe_new_channels = flush_new
-
-        for method, pending in (("resubscribe_market_channels", "new_market_channels"),
-                                ("resubscribe_public_channels", "new_public_channels")):
-            def resubscribe(original=getattr(api, method), pending=pending):
-                original()
-                getattr(api, pending).clear()
-
-            setattr(api, method, resubscribe)
+    else:
+        serialize(api, "subscribe_new_channels")
 
     original_packet = api.on_packet
     collector = local()
@@ -134,7 +106,8 @@ def add_binance_market_unsubscribe(gateway):
         name, _, channel = stream.partition("@") if public else (packet.get("s", ""), "", "")
         emitted = []
         with mutex:
-            contract = gateway.get_contract_by_name(name.upper()) if name else None
+            contract = (gateway.um_name_contract_map.get(name.upper()) if portfolio
+                        else gateway.get_contract_by_name(name.upper())) if name else None
             if contract is None or contract.symbol not in api.ticks:
                 return
             collector.ticks = emitted
@@ -165,28 +138,29 @@ def add_binance_market_unsubscribe(gateway):
     def unsubscribe(req):
         with mutex:
             contract = gateway.get_contract_by_symbol(req.symbol)
-            if contract is None or req.symbol not in api.ticks:
+            target = getattr(gateway, get_market_type(req.symbol).value + "_md_api") if portfolio else api
+            if contract is None or req.symbol not in target.ticks:
                 return
-            if public is None:
-                name = contract.name.lower()
-                channels = [f"{name}@ticker", f"{name}@bookTicker"]
-                if api.kline_stream:
-                    channels.append(f"{name}@kline_1m")
-                groups = [(api, channels, api.new_channels)]
+            if public and target is api:
+                groups = [(api, api.get_market_channels(contract)), (public, api.get_public_channels(contract))]
             else:
-                groups = [(api, api.get_market_channels(contract), api.new_market_channels),
-                          (public, api.get_public_channels(contract), api.new_public_channels)]
-            for connection, channels, pending in groups:
+                name = contract.name.lower()
+                depth = "depth10" if portfolio and target is gateway.cm_md_api else "bookTicker"
+                channels = [f"{name}@ticker", f"{name}@{depth}"]
+                if target.kline_stream:
+                    channels.append(f"{name}@kline_1m")
+                groups = [(target, channels)]
+            for connection, channels in groups:
                 socket = getattr(getattr(connection, "wsapp", None), "sock", None)
                 if socket and socket.connected:
-                    api.reqid += 1
+                    target.reqid += 1
                     try:
-                        connection.send_packet({"method": "UNSUBSCRIBE", "params": channels, "id": api.reqid})
+                        connection.send_packet({"method": "UNSUBSCRIBE", "params": channels, "id": target.reqid})
                     except WebSocketConnectionClosedException:
-                        # A closed socket has no upstream subscription to release.
                         pass
+                pending = getattr(target, "new_channels", [])
                 pending[:] = [channel for channel in pending if channel not in channels]
-            api.ticks.pop(req.symbol)
+            target.ticks.pop(req.symbol)
 
     gateway.unsubscribe = unsubscribe
 
@@ -196,7 +170,7 @@ def gateway_class(kind):
         "ctp": ("vnpy_ctp", "CtpGateway", "ctp"),
         "ib": ("vnpy_ib", "IbGateway", "ib"),
         "binance_spot": ("vnpy_binance", "BinanceSpotGateway", "binance"),
-        "binance_portfolio": (".binance_portfolio", "BinancePortfolioGateway", "binance"),
+        "binance_portfolio": ("vnpy_binance", "BinancePortfolioGateway", "binance"),
         "mock": (".mock", "MockGateway", None),
         "qmt": (".qmt", "QmtGateway", None),
     }[kind]
@@ -313,17 +287,27 @@ def instrument(gateway, kind, status, policy, collision_check, position_complete
     def disconnect(*_):
         status.disconnected(name)
 
-    protect(gateway, policy)
-    if kind == "binance_portfolio":
-        gateway.policy = policy
-        gateway.central_status = lambda: status.snapshot()[name]
+    if kind.startswith("binance"):
+        gateway.order_lock = RLock()
+        process = gateway.rest_api.process_request
+
+        def bounded(request, session):
+            class Transport:
+                def request(self, *args, **kwargs):
+                    return session.request(*args, timeout=10, allow_redirects=False, **kwargs)
+            return process(request, Transport())
+
+        gateway.rest_api.process_request = bounded
+    else:
+        protect(gateway, policy)
     if kind == "qmt":
         gateway.observe_state = update
         gateway.claim_contract = collision_check
         gateway.complete_positions = lambda seen: position_complete(name, seen)
         gateway.snapshots = snapshots
     log = gateway.write_log
-    gateway.write_log = lambda message: log(policy.redact(message))
+    # Vendor diagnostics may contain raw packets, response bodies or authenticated URLs.
+    gateway.write_log = (lambda message: None) if kind.startswith("binance") else lambda message: log(policy.redact(message))
     collector = local()
     capture_tables = {"on_account": ("accounts", "vt_accountid"),
                       "on_position": ("positions", "vt_positionid")}
@@ -761,22 +745,21 @@ def instrument(gateway, kind, status, policy, collision_check, position_complete
         for method in ("nextValidId", "connectionClosed", "error", "updateAccountValue",
                        "updateAccountTime", "updatePortfolio", "accountDownloadEnd"):
             setattr(api, method, serialize_account_callback(getattr(api, method)))
-    elif kind.startswith("binance"):
+    elif kind == "binance_portfolio":
+        from .portfolio import attach
+
+        add_binance_market_unsubscribe(gateway)
+        attach(gateway, update, snapshots, collector, finish, position_complete)
+        protect(gateway, policy)
+    elif kind == "binance_spot":
         add_binance_market_unsubscribe(gateway)
         rest = gateway.rest_api
-        if kind == "binance_portfolio":
-            update(
-                data_delivery="private_ws_and_rest_reconciliation_15_seconds",
-                recovery_scope="tracked_um_orders_and_symbol_trade_cursors",
-            )
-        if kind == "binance_spot":
-            from .spot_orders import SpotOrders
-
-            fix_spot_stream_endpoint(gateway.md_api)
-            gateway.spot_orders = SpotOrders(gateway)
-            after(rest, "on_query_contract", lambda p: gateway.spot_orders.contracts(p["data"]))
-            after(rest, "on_query_account", lambda p: gateway.spot_orders.account(p["data"]))
-            after(rest, "on_query_order", lambda p: gateway.spot_orders.open_orders(p["data"]))
+        from .spot_orders import SpotOrders
+        fix_spot_stream_endpoint(gateway.md_api)
+        gateway.spot_orders = SpotOrders(gateway)
+        after(rest, "on_query_contract", lambda p: gateway.spot_orders.contracts(p["data"]))
+        after(rest, "on_query_account", lambda p: gateway.spot_orders.account(p["data"]))
+        after(rest, "on_query_order", lambda p: gateway.spot_orders.open_orders(p["data"]))
         for method, flag in [
             ("on_query_account", "account_initialized"),
             ("on_query_order", "orders_initialized"),
@@ -793,210 +776,100 @@ def instrument(gateway, kind, status, policy, collision_check, position_complete
                     authenticated=True,
                 ),
             )
-        if kind == "binance_spot":
-            after(
-                rest,
-                "on_query_account",
-                lambda p: update(
-                    positions_initialized=True,
-                    position_semantics="native_spot_balance_mapping",
-                ),
-            )
-            full_position_query(rest, "on_query_account")
-            after(
-                gateway.trade_api,
-                "on_packet",
-                lambda p: spot_stream(p),
-            )
-        else:
-            after(
-                rest,
-                "on_query_position",
-                lambda p: update(
-                    positions_initialized=True,
-                    positions_initialized_at=datetime.now(timezone.utc).isoformat(),
-                ),
-            )
-            full_position_query(rest, "on_query_position")
+        after(
+            rest,
+            "on_query_account",
+            lambda p: update(
+                positions_initialized=True,
+                position_semantics="native_spot_balance_mapping",
+            ),
+        )
+        full_position_query(rest, "on_query_account")
+        after(
+            gateway.trade_api,
+            "on_packet",
+            lambda p: spot_stream(p),
+        )
 
         request = rest.add_request
-        request_signature = inspect.signature(request)
-        request_lock = RLock()
-        extra_kwargs = next((parameter.name for parameter in request_signature.parameters.values()
-                             if parameter.kind == inspect.Parameter.VAR_KEYWORD), None)
-
         @wraps(request)
-        def snapshot_request(*args, **kwargs):
-            bound = request_signature.bind(*args, **kwargs)
-            target = (bound.arguments if "callback" in request_signature.parameters
-                      else bound.arguments.get(extra_kwargs, {}))
-            callback = target.get("callback")
-            callback_name = getattr(callback, "__name__", "")
-            if callback_name == "on_query_account":
-                tables = ("accounts", "positions") if kind == "binance_spot" else ("accounts",)
-            elif callback_name == "on_query_position":
-                tables = ("positions",)
-            else:
-                return request(*args, **kwargs)
-            tokens = {}
+        def snapshot_request(method, path, callback, **kwargs):
+            if callback != rest.on_query_account:
+                return request(method, path, callback, **kwargs)
+            tokens = {t: snapshots.begin(name, t) for t in ("accounts", "positions")}
 
             def receive(data, req):
-                # The vendor dispatches asynchronously. Wait until enqueue
-                # has confirmed this request was accepted rather than deduplicated.
-                with request_lock:
-                    active = bool(tokens)
-                if not active or not all(snapshots.is_current(name, table, token)
-                                         for table, token in tokens.items()):
+                if not all(snapshots.is_current(name, t, token) for t, token in tokens.items()):
                     return
-                rows = {table: {} for table in tables}
+                rows = {t: {} for t in tokens}
                 collector.snapshot_rows = rows
                 try:
-                    if not isinstance(data, (dict, list)) or isinstance(data, dict) and (
-                        data.get("code") not in (None, 0) or kind == "binance_spot" and "balances" not in data
-                    ):
-                        for table, token in tokens.items():
-                            snapshots.fail(name, table, token)
-                        return
+                    if not isinstance(data, dict) or not isinstance(data.get("balances"), list):
+                        raise ValueError("INVALID_SPOT_ACCOUNT")
                     callback(data, req)
                     for table, token in tokens.items():
                         finish(table, token, rows[table])
                 finally:
                     collector.snapshot_rows = None
 
-            target["callback"] = receive
-            with request_lock:
-                accepted = request(*bound.args, **bound.kwargs)
-                if accepted is not None:
-                    tokens.update({table: snapshots.begin(name, table) for table in tables})
-            return accepted
+            return request(method, path, receive, **kwargs)
 
         rest.add_request = snapshot_request
+        protect(gateway, policy)
 
         def refresh():
             rest.query_account()
-            if kind == "binance_portfolio":
-                rest.query_position()
             rest.query_order()
 
-        private_seen = False
-        lost_transports = set()
-
         def spot_stream(p):
-            nonlocal private_seen
-            live = gateway.trade_api.user_stream_subscribed
-            previous = status.snapshot()[name]["user_stream_connected"]
-            update(user_stream_connected=live)
-            if live and not previous:
-                if private_seen:
-                    refresh()
-                private_seen = True
-            packet = p.get("packet", {})
+            packet = p["packet"]
+            gateway.spot_orders.report(packet)
             if packet.get("status") in (400, 401, 403) and packet.get("error", {}).get(
                 "code"
             ) in (-2014, -2015, -1022):
-                update(
-                    state="AUTHENTICATION_FAILED", error_code="BINANCE_WS_AUTH_REJECTED"
-                )
+                update(state="AUTHENTICATION_FAILED", user_stream_connected=False, error_code="BINANCE_WS_AUTH_REJECTED")
 
-        for obj_name in (
-            "rest_api",
-            "trade_api",
-            "user_api",
-            "md_api",
-            "md_public_api",
-        ):
-            if obj_name == "md_public_api":
-                obj = getattr(gateway.md_api, "public_api", None)
-            else:
-                obj = getattr(gateway, obj_name, None)
-            if obj is None:
-                continue
-            if hasattr(obj, "subscribe_new_channels") and getattr(obj, "public_api", None) is None:
-                defer_disconnected_subscriptions(obj)
-            if hasattr(obj, "on_connected"):
-                flag = (
-                    "market_depth_connected"
-                    if obj_name == "md_public_api"
-                    else "market_data_connected"
-                    if obj_name == "md_api"
-                    else "user_stream_connected"
-                    if obj_name == "user_api"
-                    else "network"
-                )
-                after(
-                    obj,
-                    "on_connected",
-                    lambda p, flag=flag: update(**{flag: True, "network": True}),
-                )
+        def subscribed(p):
+            update(user_stream_connected=p["packet"].get("status") == 200 and gateway.trade_api.user_stream_subscribed)
 
-                def reconnected(p, role=obj_name):
-                    if role in lost_transports:
-                        lost_transports.discard(role)
-                        refresh()
+        after(gateway.trade_api, "on_subscribe_user_data_stream", subscribed)
 
-                after(obj, "on_connected", reconnected)
+        # The native error callback marks every error REJECTED, including unknown execution results.
+        def definitive(p):
+            packet = p["packet"]
+            return packet.get("status", 500) < 500 and packet.get("error", {}).get("code") not in (-1006, -1007)
 
-                def lost(p, role=obj_name):
-                    lost_transports.add(role)
+        before(gateway.trade_api, "on_send_order", definitive)
+        # Preserve the broker order ID check even if an old client ID is reused.
+        before(gateway.trade_api, "sign", lambda p: gateway.spot_orders.bind_cancel(p["params"]))
 
-                after(obj, "on_disconnected", lost)
-                after(
-                    obj,
-                    "on_disconnected",
-                    lambda p, flag=flag: update(
-                        **{flag: False},
-                        state="DISCONNECTED",
-                        account_initialized=False,
-                        positions_initialized=False,
-                    ),
-                )
+        defer_disconnected_subscriptions(gateway.md_api)
+        def failed(code, request):
+            try:
+                provider_code = request.response.json().get("code")
+            except (AttributeError, ValueError):
+                provider_code = None
+            update(
+                state="AUTHENTICATION_FAILED"
+                if code in (401, 403) or provider_code in (-2014, -2015, -1022)
+                else "DISCONNECTED",
+                error_code=f"BINANCE_HTTP_{code}",
+            )
 
-            # Native default failures may print signed requests. Never forward those bodies.
-            def failure(*args, role=obj_name, **kwargs):
-                if kind == "binance_portfolio":
-                    if role == "user_api":
-                        gateway.stream_connected = False
-                        update(user_stream_connected=False)
-                    update(
-                        network=False,
-                        authenticated=False,
-                        account_initialized=False,
-                        positions_initialized=False,
-                        orders_initialized=False,
-                    )
-                update(
-                    state="DISCONNECTED",
-                    error_code="BINANCE_TRANSPORT_OR_REQUEST_ERROR",
-                )
-                gateway.write_log(
-                    "Binance transport/request failed; credentials and request details withheld"
-                )
+        rest.on_failed = failed
+        rest.on_error = lambda *_: disconnect()
+        lost = set()
+        for api, flag in ((gateway.trade_api, "user_stream_connected"), (gateway.md_api, "market_data_connected")):
+            def connected(_, flag=flag):
+                update(network=True, **({"market_data_connected": True} if flag == "market_data_connected" else {}))
+                if flag in lost:
+                    lost.discard(flag)
+                    refresh()
 
-            obj.on_error = failure
-            if hasattr(obj, "on_failed"):
+            def disconnected(*_, flag=flag):
+                lost.add(flag)
+                status.disconnected(name, **{flag: False})
 
-                def failed(code, request):
-                    if kind == "binance_portfolio":
-                        update(
-                            network=False,
-                            authenticated=False,
-                            account_initialized=False,
-                            positions_initialized=False,
-                            orders_initialized=False,
-                        )
-                    provider_code = None
-                    try:
-                        provider_code = request.response.json().get("code")
-                    except (AttributeError, ValueError):
-                        pass
-                    update(
-                        state="AUTHENTICATION_FAILED"
-                        if code in (401, 403) or provider_code in (-2014, -2015, -1022)
-                        else "DISCONNECTED",
-                        error_code=f"BINANCE_HTTP_{code}",
-                    )
-                    gateway.write_log(f"Binance HTTP error {code}")
-
-                obj.on_failed = failed
-
-
+            after(api, "on_connected", connected)
+            after(api, "on_disconnected", disconnected)
+            api.on_error = disconnected

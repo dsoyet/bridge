@@ -27,7 +27,7 @@ class SpotOrders:
         self.balances = {row["asset"]: Decimal(row["free"]) for row in data["balances"]}
         self.account_at = monotonic()
 
-    def prepare(self, req, tif):
+    def validate(self, req):
         contract = self.gateway.get_contract_by_symbol(req.symbol)
         if contract is None or contract.exchange != req.exchange:
             raise ValueError("SPOT_CONTRACT_UNAVAILABLE")
@@ -55,17 +55,23 @@ class SpotOrders:
         if notional < minimum or maximum and notional > maximum:
             raise ValueError("SPOT_NATIVE_NOTIONAL_RULE")
         side = "BUY" if req.direction.name == "LONG" else "SELL"
-        asset, required = (rules["quoteAsset"], notional) if side == "BUY" else (rules["baseAsset"], req.volume)
+        asset, required = (
+            (rules["quoteAsset"], notional) if side == "BUY" else (rules["baseAsset"], req.volume)
+        )
         if self.balances.get(asset, Decimal(0)) < required:
             raise PermissionError("SPOT_INSUFFICIENT_FREE_BALANCE")
-        return {"symbol": contract.name, "side": side, "type": "LIMIT", "timeInForce": tif,
-                "price": format(req.price, "f"), "quantity": format(req.volume, "f")}, rules
+        return contract.name
 
-    def request(self, method, params, key):
-        return self.api.add_request(method, "/api/v3/order", params=params, data={"signed": True},
-                                    callback=lambda data, _: self.observe(key, data),
-                                    on_failed=lambda code, request: self.finish_query(key),
-                                    on_error=lambda *args: self.finish_query(key))
+    def query(self, params, key):
+        return self.api.add_request(
+            "GET",
+            "/api/v3/order",
+            params=params,
+            data={"signed": True},
+            callback=lambda data, _: self.observe(key, data),
+            on_failed=lambda code, request: self.finish_query(key),
+            on_error=lambda *args: self.finish_query(key),
+        )
 
     def finish_query(self, key):
         with self.lock:
@@ -73,6 +79,8 @@ class SpotOrders:
 
     def observe(self, key, data):
         with self.lock:
+            if self.latest.get(key) in {"FILLED", "CANCELED", "REJECTED", "EXPIRED"}:
+                return
             self.latest[key] = data.get("status")
             self.pending.pop(key, None)
             if data.get("orderId") is not None:
@@ -93,19 +101,31 @@ class SpotOrders:
             raise ValueError("SPOT_BROKER_ORDER_ID_NOT_AVAILABLE")
         return f"{contract.name}:#{order_id}"
 
-    def place_prepared_order(self, params, reference):
-        key = params["symbol"] + ":" + reference
-        self.request("POST", params | {"newClientOrderId": reference, "newOrderRespType": "RESULT"}, key)
+    def bind_cancel(self, params):
+        client = params.get("origClientOrderId")
+        if client:
+            with self.lock:
+                params["orderId"] = self.order_ids[params["symbol"] + ":" + client]
 
-    def cancel(self, key):
-        symbol, order_id = key.split(":#", 1)
-        self.request("DELETE", {"symbol": symbol, "orderId": order_id}, key)
+    def report(self, packet):
+        row = packet.get("event", {})
+        if row.get("e") == "executionReport":
+            client = row.get("C") or row["c"]
+            data = dict(orderId=row["i"], status=row["X"])
+            self.observe(row["s"] + ":" + client, data)
+            self.observe(row["s"] + ":#" + str(row["i"]), data)
 
     def reconcile_intent(self, key, action, vt_orderid=None):
         symbol, reference = key.split(":", 1)
         with self.lock:
-            status = {"NEW": "ACCEPTED", "PARTIALLY_FILLED": "PARTIALLY_FILLED", "FILLED": "FILLED",
-                      "CANCELED": "CANCELLED", "REJECTED": "REJECTED", "EXPIRED": "REJECTED"}.get(self.latest.get(key))
+            status = {
+                "NEW": "ACCEPTED",
+                "PARTIALLY_FILLED": "PARTIALLY_FILLED",
+                "FILLED": "FILLED",
+                "CANCELED": "CANCELLED",
+                "REJECTED": "REJECTED",
+                "EXPIRED": "REJECTED",
+            }.get(self.latest.get(key))
             if status and (action == "submit" or status in {"FILLED", "CANCELLED", "REJECTED"}):
                 return status, vt_orderid or self.gateway.gateway_name + "." + reference
             now = monotonic()
@@ -114,6 +134,6 @@ class SpotOrders:
             self.next_query[key] = now + 10
             self.pending[key] = True
         lookup = {"orderId": reference[1:]} if reference.startswith("#") else {"origClientOrderId": reference}
-        if self.request("GET", {"symbol": symbol} | lookup, key) is None:
+        if self.query({"symbol": symbol} | lookup, key) is None:
             self.finish_query(key)
         return None

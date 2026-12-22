@@ -19,6 +19,25 @@ def read(path):
     return tomllib.loads(Path(path).read_text(encoding="utf-8-sig"))
 
 
+def expand_binance(gateways):
+    for entry in gateways:
+        if entry["kind"] != "binance":
+            yield entry
+            continue
+        name = entry["name"]
+        options = entry.get("setting")
+        if (not isinstance(options, dict) or options.keys() - {"api_key", "api_secret", "spot_name", "portfolio_name"}
+                or not all(isinstance(options.get(k), str) and options[k].strip() for k in ("api_key", "api_secret"))):
+            raise ValueError("Invalid Binance credentials or settings")
+        prefix, sep, suffix = name.partition("_")
+        for market, tag in (("spot", "SPOT"), ("portfolio", "PM")):
+            child = options.get(market + "_name", f"{prefix}_{tag}{sep}{suffix}")
+            yield dict(entry, name=child, kind="binance_" + market, logical_name=name, setting={
+                "API Key": options["api_key"], "API Secret": options["api_secret"], "Server": "REAL",
+                "Kline Stream": "False", "Proxy Host": "", "Proxy Port": 0,
+            })
+
+
 def validate(cfg, path):
     from .market_leases import market_limits
 
@@ -44,6 +63,15 @@ def validate(cfg, path):
         raise ValueError("REQ and PUB must use different addresses")
     gateways = cfg.setdefault("gateways", [])
     names = set()
+    for entry in gateways:
+        if entry["kind"] == "binance":
+            name = entry["name"]
+            if not re.fullmatch("[A-Z][A-Z0-9_]{0,47}", name) or name in names:
+                raise ValueError("Invalid or duplicate Binance name")
+            names.add(name)
+        elif "logical_name" in entry:
+            raise ValueError("Reserved gateway field")
+    cfg["gateways"] = gateways = list(expand_binance(gateways))
     if sum(gateway.get("kind") == "qmt" and gateway.get("enabled", False) for gateway in gateways) > 1:
         raise ValueError("QMT SDK requires one enabled local bridge per Trading Server process")
     for gateway in gateways:

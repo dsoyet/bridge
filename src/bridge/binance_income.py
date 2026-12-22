@@ -51,7 +51,7 @@ SOURCES = (
 )
 
 
-def signed_get(rest, path, params):
+def signed_get(rest, path, params, *, timeout=25):
     result = Future()
 
     def ok(data, request):
@@ -78,7 +78,7 @@ def signed_get(rest, path, params):
     rest.add_request("GET", path, callback=ok, params=params, data={"signed": True},
                      on_failed=failed, on_error=transport_error)
     try:
-        return result.result(timeout=25)
+        return result.result(timeout=timeout)
     except TimeoutError:
         raise IncomeError("INCOME_UPSTREAM_TIMEOUT") from None
 

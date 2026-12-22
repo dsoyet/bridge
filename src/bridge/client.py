@@ -132,6 +132,9 @@ class Client:
                 rows.extend(snap[table])
         return rows
 
+    def get_wallet_balances(self, gateway, quote_asset="USDT"):
+        return self._read("get_wallet_balances", gateway, quote_asset)
+
     def get_accounts(self, gateway=None):
         return self._rows("accounts", gateway)
 

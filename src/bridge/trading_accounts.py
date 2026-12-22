@@ -37,10 +37,10 @@ def trading_ready(runtime, name, row, account):
         return False
     if kind == "binance_portfolio" and not (
         row["orders_initialized"]
-        and gate.stream_connected
-        and gate.hedged is not None
-        and not gate.uncertain
-        and gate.trading_enabled
+        and row["user_stream_connected"]
+        and gate.portfolio.one_way()
+        and gate.portfolio.account_normal
+        and not gate.portfolio.uncertain
     ):
         return False
     return all(runtime.snapshots.view(name, table)["state"] == "live" for table in ("accounts", "positions"))
