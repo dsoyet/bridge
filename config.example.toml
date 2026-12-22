@@ -1,0 +1,116 @@
+# Keep [clients] in the client file. Keep [server] only on the server.
+[clients.demo]
+rep = "tcp://127.0.0.1:4101"
+pub = "tcp://127.0.0.1:4102"
+timeout_ms = 7000
+# Omit both execution keys on read-only clients.
+execution_host = "127.0.0.1"
+execution_port = 4199
+
+[server]
+name = "demo"
+# Defaults to the local application data directory under bridge/demo.
+# runtime = "runtime"
+trusted_network = false
+allow_connections = false
+allow_trading = false
+
+[server.rpc]
+rep = "tcp://127.0.0.1:4101"
+pub = "tcp://127.0.0.1:4102"
+
+# Only the execution host may connect. Isolate this port from read-only hosts.
+[server.execution]
+host = "127.0.0.1"
+port = 4199
+source = "127.0.0.1"
+
+[server.logging]
+console = false
+level = "INFO"
+# directory = "logs"
+
+[server.income_history]
+initial_days = 7
+interval_seconds = 60
+overlap_seconds = 3600
+
+[server.market_data]
+max_symbols_per_gateway = 16
+max_leases = 128
+idle_seconds = 30
+
+[[server.gateways]]
+name = "SIM"
+kind = "mock"
+enabled = true
+auto_connect = true
+[server.gateways.setting]
+symbol = "TEST"
+fill = true
+
+[[server.gateways]]
+name = "CTP"
+kind = "ctp"
+enabled = false
+auto_connect = true
+[server.gateways.setting]
+"用户名" = "EXAMPLE"
+"密码" = "EXAMPLE"
+"经纪商代码" = "EXAMPLE"
+"交易服务器" = "tcp://example.invalid:1234"
+"行情服务器" = "tcp://example.invalid:5678"
+"产品名称" = "EXAMPLE"
+"授权编码" = "EXAMPLE"
+"柜台环境" = "实盘"
+
+[[server.gateways]]
+name = "QMT"
+kind = "qmt"
+enabled = false
+auto_connect = true
+[server.gateways.setting]
+port = 12345
+token = "EXAMPLE"
+symbols = ["600000.SH"]
+[server.gateways.setting.identity]
+account_type = "STOCK"
+account_id = "000000"
+bridge_id = "EXAMPLE"
+
+[[server.gateways]]
+name = "IB"
+kind = "ib"
+enabled = false
+auto_connect = true
+[server.gateways.setting]
+"TWS地址" = "127.0.0.1"
+"TWS端口" = 4001
+"客户号" = 31
+"交易账户" = "EXAMPLE"
+
+[[server.gateways]]
+name = "SPOT"
+kind = "binance_spot"
+enabled = false
+auto_connect = true
+[server.gateways.setting]
+"API Key" = "EXAMPLE"
+"API Secret" = "EXAMPLE"
+Server = "REAL"
+"Kline Stream" = "False"
+"Proxy Host" = ""
+"Proxy Port" = 0
+
+[[server.gateways]]
+name = "PM"
+kind = "binance_portfolio"
+enabled = false
+auto_connect = true
+[server.gateways.setting]
+"API Key" = "EXAMPLE"
+"API Secret" = "EXAMPLE"
+Server = "REAL"
+"Kline Stream" = "False"
+"Proxy Host" = ""
+"Proxy Port" = 0
