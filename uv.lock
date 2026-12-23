@@ -43,7 +43,6 @@ dependencies = [
 
 [package.optional-dependencies]
 binance = [
-    { name = "httpx" },
     { name = "vnpy-binance" },
 ]
 ctp = [
@@ -67,12 +66,11 @@ dev = [
 requires-dist = [
     { name = "cfquant", marker = "sys_platform == 'win32' and extra == 'qmt'", git = "https://github.com/dsoyet/cfquant.git?rev=f1540c86ec315ab09afbd07e8403c537515e22a8" },
     { name = "filelock", specifier = ">=3.20,<5" },
-    { name = "httpx", marker = "extra == 'binance'", specifier = ">=0.28,<1" },
     { name = "ibapi", marker = "extra == 'ib'", url = "https://simulation.vnpy.com/packages/ibapi-10.45.1-py3-none-any.whl" },
     { name = "pyzmq" },
     { name = "tzlocal" },
     { name = "vnpy", specifier = "==4.6.0" },
-    { name = "vnpy-binance", marker = "extra == 'binance'", specifier = "==2026.8.5" },
+    { name = "vnpy-binance", marker = "extra == 'binance'", git = "https://github.com/dsoyet/vnpy_binance.git?rev=621182d52b094da4fd527e8449194d7d166990ae" },
     { name = "vnpy-ctp", marker = "sys_platform == 'win32' and extra == 'ctp'", specifier = "==6.7.11.4" },
     { name = "vnpy-ib", marker = "extra == 'ib'", specifier = "==10.45.1.0" },
     { name = "vnpy-rpcservice", specifier = "==1.1.0" },
@@ -895,15 +893,13 @@ wheels = [
 
 [[package]]
 name = "vnpy-binance"
-version = "2026.8.5"
-source = { registry = "https://pypi.org/simple" }
+version = "2026.8.5.post1"
+source = { git = "https://github.com/dsoyet/vnpy_binance.git?rev=621182d52b094da4fd527e8449194d7d166990ae#621182d52b094da4fd527e8449194d7d166990ae" }
 dependencies = [
+    { name = "httpx" },
     { name = "vnpy-rest" },
     { name = "vnpy-websocket" },
-]
-sdist = { url = "https://files.pythonhosted.org/packages/b8/62/fb69a30ffa12bdbbebe60c6b85a3678038d307162063816859c7c187ae6f/vnpy_binance-2026.8.5.tar.gz", hash = "sha256:76656e61ff575c745bfd52ba9c011f6adc197853093d89f0dc3224054f77a5d8", size = 46111, upload-time = "2026-08-05T00:56:48.394Z" }
-wheels = [
-    { url = "https://files.pythonhosted.org/packages/f2/1e/765f19e28a403f189dc41193ad8b914494aa248ea3f7cc5abbe10a91deb6/vnpy_binance-2026.8.5-py3-none-any.whl", hash = "sha256:2ec2885cdee35bb452c0800bc916fb95e811891dba911c3d4f376e68b5d08ad0", size = 49524, upload-time = "2026-08-05T00:56:47.12Z" },
+    { name = "websocket-client" },
 ]
 
 [[package]]

@@ -1,11 +1,10 @@
 """Private, read-only account ledger, separate from OMS and trade caches."""
 
 import base64
-import calendar
 from contextlib import closing
-from dataclasses import asdict, dataclass
+from dataclasses import asdict
 from datetime import datetime, timedelta
-from decimal import Decimal, DecimalException
+from decimal import Decimal
 import hashlib
 from itertools import islice
 import json
@@ -17,99 +16,25 @@ from time import time_ns
 
 from .time_semantics import EPOCH, epoch_millis
 
-PATH = "/papi/v1/um/income"
 MARKET = "binance_portfolio_um"
 ACCOUNT = "PORTFOLIO_USD"
 DAY = 86_400_000
-PAGE_SIZE = 1000
 TYPES = ("FUNDING_FEE", "REALIZED_PNL", "COMMISSION", "TRANSFER")
-TAXONOMY = {*TYPES, "EARN_REWARD", "INTEREST_INCOME", "INTEREST_EXPENSE", "REBATE",
-            "DEPOSIT", "WITHDRAWAL", "OTHER"}
 
 
-class IncomeError(Exception):
-    def __init__(self, code, cooldown=0):
-        super().__init__(code)
-        self.cooldown = cooldown
-
-
-@dataclass(frozen=True)
-class IncomeData:
-    gateway_name: str
-    source_account: str
-    source_market: str
-    symbol: str | None
-    vt_symbol: str | None
-    income_type: str
-    amount: Decimal
-    asset: str
-    time_ms: int
-    transaction_id: str
-    trade_id: str | None
-    extra: dict
-    original_income_type: str | None = None
-    product_type: str | None = None
-    product_id: str | None = None
-
-    def payload(self):
-        row = asdict(self)
-        row["amount"] = format(self.amount, "f")
-        row["datetime"] = iso(row.pop("time_ms"))
-        return json.dumps(row, ensure_ascii=False, sort_keys=True, separators=(",", ":"))
+def payload(item):
+    row = asdict(item)
+    row["amount"] = format(item.amount, "f")
+    row["datetime"] = iso(row.pop("time_ms"))
+    return json.dumps(row, ensure_ascii=False, sort_keys=True, separators=(",", ":"))
 
 
 def iso(ms):
     return (EPOCH + timedelta(milliseconds=ms)).isoformat() if ms is not None else None
 
 
-def contract_id(symbol):
-    if symbol is None:
-        return None
-    delivery = symbol.rsplit("_", 1)
-    suffix = "_BINANCE.GLOBAL" if len(delivery) == 2 and len(delivery[1]) == 6 and delivery[1].isdigit() else "_SWAP_BINANCE.GLOBAL"
-    return symbol + suffix
-
-
-def parse_income(gateway, row):
-    def field(name, optional=False, identifier=False):
-        value = row.get(name)
-        if optional and value in (None, ""):
-            return None
-        if identifier and type(value) is int:
-            value = str(value)
-        if not isinstance(value, str) or not value or len(value) > 100:
-            raise ValueError(name)
-        return value
-
-    try:
-        symbol = field("symbol", optional=True)
-        stamp = row["time"]
-        if type(stamp) is not int or not 0 <= stamp < 253402300800000:
-            raise ValueError("time")
-        amount = Decimal(field("income"))
-        if not amount.is_finite() or not -32 <= amount.as_tuple().exponent <= 32 or len(amount.as_tuple().digits) > 40:
-            raise ValueError("income")
-        return IncomeData(
-            gateway, ACCOUNT, MARKET, symbol, contract_id(symbol),
-            field("incomeType"), amount, field("asset"), stamp, field("tranId", identifier=True),
-            field("tradeId", optional=True, identifier=True),
-            {"info": field("info", optional=True)},
-        )
-    except (AttributeError, KeyError, TypeError, ValueError, DecimalException):
-        raise IncomeError("INCOME_MALFORMED_RESPONSE") from None
-
-
 def now_ms():
     return time_ns() // 1_000_000
-
-
-def retention_floor(now):
-    date = EPOCH + timedelta(milliseconds=now)
-    index = date.year * 12 + date.month - 4
-    year, zero_month = divmod(index, 12)
-    month = zero_month + 1
-    day = min(date.day, calendar.monthrange(year, month)[1])
-    return epoch_millis(date.replace(year=year, month=month, day=day)) + DAY
 
 
 def intervals(ranges):
@@ -133,27 +58,6 @@ def gaps(start, end, coverage):
             return
     if start < end:
         yield start, end
-
-
-def scan(fetch, start, end, limit=PAGE_SIZE, budget=64):
-    """Yield (left, right, rows, complete) for half-open millisecond ranges."""
-    stack = [(start, end)]
-    while stack:
-        left, right = stack.pop()
-        if budget <= 0:
-            raise IncomeError("INCOME_SYNC_BUDGET")
-        budget -= 1
-        rows = fetch(left, right - 1, limit)
-        if not isinstance(rows, list) or len(rows) > limit or any(
-            not isinstance(row, dict) or type(row.get("time")) is not int
-            or not left <= row["time"] < right for row in rows
-        ):
-            raise IncomeError("INCOME_MALFORMED_RESPONSE")
-        if len(rows) < limit or right - left == 1:
-            yield left, right, rows, len(rows) < limit
-        else:
-            middle = (left + right) // 2
-            stack.extend(((middle, right), (left, middle)))
 
 
 SCHEMA = """
@@ -200,7 +104,10 @@ def duration_config(cfg):
 
 class IncomeLedger:
     def __init__(self, path, gateway, api_key, fetch, online, log, cfg=None, *, source=MARKET,
-                 account=ACCOUNT, parse=parse_income, scanner=scan, products=(), types=None, retention=None):
+                 account=ACCOUNT, parse=None, scanner=None, products=(), types=None, retention=None):
+        from vnpy_binance.binance_income import parse_income, scan, retention_floor
+        parse = parse or parse_income
+        scanner = scanner or scan
         self.path = path
         self.gateway = gateway
         self.identity = f"{gateway}:{source}:{hashlib.sha256(api_key.encode()).hexdigest()}"
@@ -243,7 +150,7 @@ class IncomeLedger:
                     time_ms=excluded.time_ms,contract=excluded.contract,asset=excluded.asset,payload=excluded.payload
                     WHERE income_entry.payload != excluded.payload""",
                            (self.identity, row.income_type, row.transaction_id, row.time_ms,
-                            row.vt_symbol, row.asset, row.payload()))
+                            row.vt_symbol, row.asset, payload(row)))
             changed = db.total_changes != changes
             if complete:
                 coverage = intervals(self.coverage(db) + [(start, end)])
@@ -267,6 +174,7 @@ class IncomeLedger:
 
     def _paced_fetch(self, *args):
         if self.stopped.wait(1) or not self.online():
+            from vnpy_binance.binance_income import IncomeError
             raise IncomeError("INCOME_OFFLINE")
         return self.fetch(*args)
 
@@ -278,6 +186,7 @@ class IncomeLedger:
             self.wake.set()
 
     def run(self):
+        from vnpy_binance.binance_income import IncomeError
         try:
             setup(self.path)
             with closing(sqlite3.connect(self.path, timeout=2)) as db:
@@ -324,17 +233,8 @@ class IncomeLedger:
         return query_ledgers([self], filters)
 
 
-def public_income(row):
-    original = row.get("original_income_type") or row["income_type"]
-    normalized = row["income_type"]
-    aliases = {"COMMISSION_REBATE": "REBATE", "REFERRAL_KICKBACK": "REBATE",
-               "BORROW_INTEREST": "INTEREST_EXPENSE"}
-    return row | {"original_income_type": original, "income_type": aliases.get(
-        normalized, normalized if normalized in TAXONOMY else "OTHER"
-    )}
-
-
 def covers_query(ledger, query):
+    from vnpy_binance.binance_income import TAXONOMY
     if query["product_type"] and query["product_type"] not in ledger.products:
         return False
     if query["product_id"]:
@@ -354,6 +254,7 @@ def daily_key(row):
 
 
 def query_ledgers(ledgers, filters):
+    from vnpy_binance.binance_income import public_income
     """A single gateway may have several sources with independent coverage."""
     if not ledgers or any(ledger.gateway != ledgers[0].gateway for ledger in ledgers):
         raise ValueError("INVALID_INCOME_GATEWAYS")

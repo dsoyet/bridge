@@ -112,7 +112,7 @@ def test_native_routing_and_recovery(gateway, monkeypatch, tmp_path):
     pm.portfolio.hedged = False
     pm.portfolio.mode_at = monotonic()
     pm.portfolio.account_normal = True
-    pm.portfolio.journal = tmp_path / "portfolio.json"
+    pm.portfolio.journal.path = tmp_path / "portfolio.json"
     spot.spot_orders.account(dict(canTrade=True, balances=[dict(asset="USDT", free="100")]))
     packets = []
     spot.trade_api.send_packet = packets.append
@@ -318,3 +318,19 @@ def test_incomplete_open_orders_are_not_ready(gateway):
         rows = [dict(symbol="QQQUSDT", type="STOP", timeInForce="GTC")] if "/margin/" in req.path else []
         req.callback(rows, req)
     assert not gateway.status.snapshot()[PM]["orders_initialized"]
+
+
+def test_stale_batches_after_disconnect_do_not_confirm_empty(gateway):
+    pm = gateway.main.gateways[PM]
+    pm.query_position()
+    pm.query_account()
+    requests = list(pm.rest_api.queue.queue)
+    assert len(requests) == 4
+    pm.user_api.on_error(ConnectionError())
+    for req in requests:
+        req.callback([] if req.path.endswith("positionRisk") else {}, req)
+    status = gateway.status.snapshot()[PM]
+    assert not any(status[key] for key in ("positions_initialized", "account_initialized", "authenticated"))
+    assert not pm.portfolio.one_way()
+    for table in ("accounts", "positions"):
+        assert gateway.snapshots.view(PM, table)["state"] != "live"

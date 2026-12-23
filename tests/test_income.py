@@ -6,14 +6,9 @@ from types import SimpleNamespace
 
 import pytest
 
-from bridge.income import (
-    IncomeError,
-    IncomeLedger,
-    gaps,
-    parse_income,
-    scan,
-    setup,
-)
+from bridge.income import IncomeLedger, gaps, setup
+pytest.importorskip("vnpy_binance")
+from vnpy_binance.binance_income import IncomeError  # noqa: E402
 
 
 def entry(stamp, ident=1, category="FUNDING_FEE", asset="USDT", amount="0.10", symbol="ETHUSDT"):
@@ -27,29 +22,6 @@ def entry(stamp, ident=1, category="FUNDING_FEE", asset="USDT", amount="0.10", s
         "tradeId": "",
         "info": "",
     }
-
-
-def test_decimal_and_unknown_type_without_symbol_or_trade():
-    row = parse_income("TEST", entry(100, category="NEW_KIND", amount="-0.00000001", symbol=""))
-    assert row.amount == Decimal("-0.00000001")
-    assert row.symbol is row.trade_id is row.vt_symbol is None
-    assert row.income_type == "NEW_KIND"
-    assert parse_income("TEST", entry(100, symbol="BTCUSDT_261225")).vt_symbol == "BTCUSDT_261225_BINANCE.GLOBAL"
-    with pytest.raises(IncomeError):
-        parse_income("TEST", entry(100, amount="NaN"))
-
-
-def test_split_inclusive_upstream_handles_ties_and_keeps_saturation():
-    rows = [entry(1, 1), entry(2, 2), entry(2, 3), entry(3, 4)]
-
-    def fetch(start, end, limit):
-        return [r for r in rows if start <= r["time"] <= end][:limit]
-
-    pieces = list(scan(fetch, 1, 4, limit=2))
-    assert [row["tranId"] for _, _, batch, _ in pieces for row in batch] == [1, 2, 3, 4]
-    assert (2, 3, rows[1:3], False) in pieces
-    with pytest.raises(IncomeError, match="INCOME_MALFORMED_RESPONSE"):
-        list(scan(lambda *args: [entry(999)], 1, 4))
 
 
 def ledger(path, key="test-key", online=True):

@@ -1,5 +1,8 @@
 """Official RpcService extension; snapshots run on the existing EventEngine."""
 
+import re
+import sqlite3
+from datetime import datetime, timezone
 from copy import copy, deepcopy
 from concurrent.futures import Future
 from math import isfinite
@@ -13,7 +16,6 @@ from vnpy.trader.gateway import BaseGateway
 
 from .time_semantics import rpc_record
 from .income import MARKET, TYPES, query_ledgers, query_parameters
-import sqlite3
 
 CONTROL_EVENT = "eCentralRead"
 TABLES = (
@@ -195,8 +197,8 @@ class CentralRpcEngine(RpcEngine):
             raise ValueError("UNKNOWN_GATEWAY")
         kind = row["kind"]
         products, sources = [], []
-        if kind == "binance_spot":
-            from .binance_income import SOURCES
+        if kind == "binance_spot" and row["enabled"]:
+            from vnpy_binance.binance_income import SOURCES
 
             sources = [source.name for source in SOURCES]
             products = sorted({product for source in SOURCES for product in source.products})
@@ -220,14 +222,17 @@ class CentralRpcEngine(RpcEngine):
         }
 
     def get_wallet_balances(self, gateway, quote_asset="USDT"):
-        from .wallet import wallet_balances
-
         runtime = self.main_engine.runtime
         spot = next((entry["name"] for entry in runtime.cfg["gateways"]
                      if entry["kind"] == "binance_spot" and gateway in (entry["name"], entry.get("logical_name"))
                      and entry.get("setting", {}).get("Server") == "REAL"), None) if isinstance(gateway, str) else None
         gate = self.main_engine.gateways.get(spot)
-        return wallet_balances(getattr(gate, "rest_api", None), quote_asset)
+        if gate:
+            return gate.get_wallet_balances(quote_asset)
+        valid = isinstance(quote_asset, str) and re.fullmatch("[A-Z0-9]{1,20}", quote_asset)
+        return dict(ok=False, quote_asset=quote_asset if valid else None, wallets=[], total=None,
+                    error="BINANCE_SPOT_OFFLINE" if valid else "INVALID_QUOTE_ASSET",
+                    queried_at=datetime.now(timezone.utc).isoformat())
 
     def get_income_history(self, gateway, filters):
         if not isinstance(gateway, str):

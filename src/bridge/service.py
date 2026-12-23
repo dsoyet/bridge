@@ -169,11 +169,16 @@ class Runtime:
                                 )
                             ]
                         elif credential.get("Server") == "REAL":
-                            from .binance_income import make_spot_ledgers
+                            from vnpy_binance.binance_income import spot_sources
 
-                            ledgers = make_spot_ledgers(
-                                snapshot_path, entry["name"], api_key, gateway.rest_api, income_online, logger, cfg
-                            )
+                            history = cfg.get("income_history", {})
+                            interval = max(300, history.get("interval_seconds", 60))
+                            spot_cfg = cfg | {"income_history": history | {"interval_seconds": interval}}
+                            ledgers = [
+                                IncomeLedger(snapshot_path, entry["name"], api_key, online=income_online,
+                                             log=logger, cfg=spot_cfg, **source)
+                                for source in spot_sources(gateway.rest_api)
+                            ]
                         else:
                             ledgers = []
                         self.income_ledgers[entry["name"]] = ledgers
@@ -384,7 +389,8 @@ class Runtime:
             if gate is not None and row["authenticated"]:
                 row["trading_account"] = trading_account(gate, row["kind"])
             if row["kind"] == "binance_portfolio" and gate is not None:
-                history, synced = gate.portfolio.trade_history_status()
+                from .portfolio import trade_history_status
+                history, synced = trade_history_status(gate.portfolio)
                 initialized = bool(history) and all(item["synchronized"] for item in history.values())
                 count = sum(item["available_count"] for item in history.values())
                 if initialized:

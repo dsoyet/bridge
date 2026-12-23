@@ -6,8 +6,9 @@ import sqlite3
 
 import pytest
 
-from bridge.binance_income import BFUSD_REWARDS, SOURCES, WALLET, fetch_page, parse_spot, scan_pages
-from bridge.income import IncomeError, IncomeLedger, epoch_millis, query_ledgers, setup
+pytest.importorskip("vnpy_binance")
+from vnpy_binance.binance_income import BFUSD_REWARDS, SOURCES, WALLET, parse_spot
+from bridge.income import IncomeLedger, epoch_millis, query_ledgers, setup
 
 
 def test_bfusd_wallet_and_product_dedup_with_independent_coverage(tmp_path):
@@ -89,28 +90,3 @@ def test_bfusd_wallet_and_product_dedup_with_independent_coverage(tmp_path):
         assert restored["complete_in_scope"] and restored["items"] == whole["items"]
         assert {row["asset"] for row in restored["items"]} == {"BFUSD"}
         assert {row["asset"] for row in pm.query(filters)["items"]} == {"USDT"}
-
-
-def test_paged_scan_and_principal():
-    def fetch(start, end, size, page):
-        chunk = [{"time": 2}, {"time": 3}, {"time": 4}]
-        return chunk[(page - 1) * size : page * size], len(chunk)
-
-    assert list(scan_pages(fetch, 1, 5, 2)) == [(1, 5, [{"time": 2}, {"time": 3}, {"time": 4}], True)]
-    with pytest.raises(IncomeError, match="COUNT_CHANGED"):
-        list(scan_pages(lambda a, b, s, p: fetch(a, b, s, p) if p == 1 else ([{"time": 4}], 4), 1, 5, 2))
-    purchase = next(source for source in SOURCES if source.mode == "bfusd_in")
-    principal = parse_spot(
-        purchase,
-        "SPOT",
-        dict(time=5, amount="10.5", asset="USDT", receiveAsset="BFUSD", receiveAmount="10.5", status="SUCCESS"),
-    )
-    assert principal.income_type == "TRANSFER" and str(principal.amount) == "-10.5"
-    assert principal.extra["receiveAsset"] == "BFUSD"
-
-
-def test_empty_transfer_requires_explicit_zero_total():
-    source = next(source for source in SOURCES if source.transfer == "PORTFOLIO_MARGIN_MAIN")
-    assert fetch_page(lambda *_: {"total": 0}, source, 0, 1, 100) == ([], 0)
-    with pytest.raises(IncomeError, match="MALFORMED_RESPONSE"):
-        fetch_page(lambda *_: {}, source, 0, 1, 100)

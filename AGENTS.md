@@ -2,6 +2,10 @@
 
 - vnpy_binance: https://github.com/dsoyet/vnpy_binance
   - Binance gateway implementation and exchange API integration.
+- vnpy_ib: https://github.com/dsoyet/vnpy_ib
+  - Interactive Brokers gateway implementation.
+- vnpy_ctp: https://github.com/dsoyet/vnpy_ctp
+  - CTP gateway implementation.
 - bestmcp: https://github.com/dsoyet/bestmcp
   - Read-only trading RPC consumer and analysis tools.
 - bestnix: https://github.com/dsoyet/bestnix

@@ -14,16 +14,6 @@ from time import time, monotonic, sleep
 from .trading_accounts import trading_account, trading_ready
 
 FINAL = {"REJECTED", "CANCELLED", "FILLED"}
-STATES = {
-    "NEW": "ACCEPTED",
-    "PARTIALLY_FILLED": "PARTIALLY_FILLED",
-    "FILLED": "FILLED",
-    "CANCELED": "CANCELLED",
-    "REJECTED": "REJECTED",
-    "EXPIRED": "REJECTED",
-    "EXPIRED_IN_MATCH": "REJECTED",
-    "PENDING": "PENDING",
-}
 ORDER_FIELDS = {
     "gateway",
     "account",
@@ -206,21 +196,16 @@ class Orders:
                 raise PermissionError("IB_ORDER_NOT_OWNED_BY_CLIENT")
             if not native:
                 evidence["checks"] = {"owned_gateway_account": True, "active_order": True}
-            evidence["order_key"] = (
-                gate.spot_orders.cancel_key(target) if kind == "binance_spot" else target.orderid
-            )
-            if kind == "binance_portfolio":
-                contract = gate.um_name_contract_map.get(target.orderid.partition(":")[0])
-                if not contract or contract.symbol != target.symbol:
-                    raise ValueError("PORTFOLIO_MARKET_READ_ONLY")
+            if kind.startswith("binance"):
+                market = gate.spot_orders if kind == "binance_spot" else gate.portfolio
+                evidence["order_key"] = market.cancel_key(target)
+            else:
+                evidence["order_key"] = target.orderid
             return evidence, target
 
         # Preserve the venue reference derived from the entire request ID.
         digest = sha256(order["client_order_id"].encode()).hexdigest()
         ref = "cq" + digest[:20] if native else "ct" + digest[:28]
-        if kind.startswith("binance"):
-            # The official APIs append their incremented order counter to order_prefix.
-            ref += "1"
         symbol, exchange = order["vt_symbol"].rsplit(".", 1)
         req = OrderRequest(
             symbol,
@@ -232,14 +217,13 @@ class Orders:
             Offset[order["offset"]],
             ref if native else "",
         )
-        if kind == "binance_portfolio":
-            self.check_portfolio(order)
-            symbol = gate.portfolio.validate(req)
+        if kind.startswith("binance"):
+            if kind == "binance_portfolio":
+                self.check_portfolio(order)
+            else:
+                evidence["checks"] = {"contract_rules": True}
+            key = gate.prepare_order(req, ref)
             prepared = req
-        elif kind == "binance_spot":
-            symbol = gate.spot_orders.validate(req)
-            prepared = req
-            evidence["checks"] = {"contract_rules": True}
         elif kind == "ib":
             prepared = gate.ib_orders.prepare(req, order["time_in_force"])
             self.check_ib_funds(order, gate, prepared[0])
@@ -253,16 +237,9 @@ class Orders:
                 req.price = float(req.price)
                 req.volume = int(req.volume)
             prepared = req
-        key = symbol + ":" + ref if kind in ("binance_portfolio", "binance_spot") else ref
-        evidence["order_key"] = key
+        evidence["order_key"] = key if kind.startswith("binance") else ref
         if kind == "binance_portfolio":
             evidence["vt_orderid"] = name + "." + key
-        if kind.startswith("binance"):
-            for field in ("price", "volume"):
-                value = getattr(req, field)
-                if Decimal(str(float(value))) != value:
-                    raise ValueError("BINANCE_PRECISION_LOSS")
-                setattr(req, field, float(value))
         return evidence, prepared
 
     def check_portfolio(self, order):
@@ -343,16 +320,9 @@ class Orders:
                     raise RuntimeError("NO_NATIVE_ID")
                 evidence.update(vt_orderid=oid, order_key=oid.split(".", 1)[1])
         elif kind.startswith("binance"):
-            api = gate.trade_api if kind == "binance_spot" else gate.rest_api
             with gate.order_lock:
-                if kind == "binance_portfolio":
-                    gate.portfolio.validate(prepared)
-                    if gate.portfolio.uncertain:
-                        raise RuntimeError("PORTFOLIO_RECOVERY_PENDING")
-                ref = key.split(":", 1)[1]
-                api.order_prefix, api.order_count = ref[:-1], 0
                 oid = gate.send_order(prepared)
-                if oid != name + "." + ref:
+                if oid != name + "." + prepared.reference:
                     raise RuntimeError("BINANCE_ORDER_ID_MISMATCH")
                 if kind == "binance_spot":
                     evidence["vt_orderid"] = oid
@@ -402,27 +372,13 @@ class Orders:
                 status = "UNKNOWN"
         elif key and status not in FINAL:
             gate = gate.portfolio
-            with gate.record_lock:
-                exchange = gate.records["orders"].get(key, {}).copy()
-            raw_state = exchange.get("status")
-            if (
-                raw_state
-                and raw_state != "PENDING"
-                and (
-                    row["action"] != "cancel" or raw_state in {"CANCELED", "FILLED", "EXPIRED", "EXPIRED_IN_MATCH"}
-                )
-            ):
-                status = STATES.get(raw_state, "UNKNOWN")
-                evidence.update(exchange_status=raw_state, exchange_order_id=exchange.get("orderId"))
-            elif (
-                status == "UNKNOWN"
-                or time() - datetime.fromisoformat(row["created"]).timestamp() > 20
-            ):
+            outcome = gate.order_result(key, row["action"])
+            if outcome:
+                status, details = outcome
+                evidence.update(details)
+            elif status == "UNKNOWN" or time() - datetime.fromisoformat(row["created"]).timestamp() > 20:
                 status = "UNKNOWN"
-                symbol, client = key.split(":", 1)
-                # The gateway normally reconciles each pending order on its existing poll.
-                if not exchange and gate.rest.active:
-                    gate.query_one(symbol, client)
+                gate.recover_missing(key)
         if status != row["status"] or canonical(evidence) != row["evidence"]:
             db.execute(
                 "UPDATE intents SET status=?,evidence=? WHERE id=?", (status, canonical(evidence), row["id"])

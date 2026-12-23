@@ -21,8 +21,20 @@ def fixture(folder):
     gate.portfolio = gate
     gate.rest = SimpleNamespace(active=False)
     gate.validate = Mock(return_value="PAIR")
-    gate.um_name_contract_map = {"PAIR": SimpleNamespace(symbol="PAIR")}
-    gate.send_order = Mock(side_effect=lambda req: G + "." + gate.rest_api.order_prefix + "1")
+    gate.cancel_key = lambda order: order.orderid
+    gate.recover_missing = Mock()
+
+    def outcome(key, action):
+        row = gate.records["orders"].get(key)
+        if row:
+            return row["status"], dict(exchange_status=row["status"], exchange_order_id=row["orderId"])
+
+    gate.order_result = outcome
+    def prepare(req, ref):
+        req.reference = ref + "1"
+        return gate.validate(req) + ":" + req.reference
+    gate.prepare_order = prepare
+    gate.send_order = Mock(side_effect=lambda req: G + "." + req.reference)
     runtime = base.runtime
     runtime.snapshots = SimpleNamespace(
         view=lambda *_: {"state": "live", "items": [dict(accountid="PORTFOLIO_USD", available=1000)]}

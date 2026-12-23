@@ -21,14 +21,14 @@ py.buildPythonApplication {
   dependencies = with py; [
     vnpy vnpy-rpcservice filelock tzlocal pyzmq
   ] ++ lib.optionals withIB [ vnpy-ib ibapi ]
-    ++ lib.optionals withBinance [ vnpy-binance httpx ];
+    ++ lib.optionals withBinance [ vnpy-binance ];
 
   nativeBuildInputs = [ writableTmpDirAsHomeHook ];
   nativeCheckInputs = [ py.pytestCheckHook ];
   pythonImportsCheck = [
     "bridge" "bridge.cli" "bridge.rpc" "bridge.service"
   ] ++ lib.optionals withIB [ "vnpy_ib" "ibapi" ]
-    ++ lib.optionals withBinance [ "vnpy_binance.portfolio_gateway" "vnpy_binance.spot_gateway" "bridge.portfolio" "vnpy_rest" "vnpy_websocket" ];
+    ++ lib.optionals withBinance [ "vnpy_binance.portfolio_gateway" "vnpy_binance.spot_gateway" "vnpy_binance.portfolio" "vnpy_binance.binance_income" "vnpy_binance.wallet" "bridge.portfolio" "vnpy_rest" "vnpy_websocket" ];
 
   meta.mainProgram = "bridge";
 }

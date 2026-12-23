@@ -98,6 +98,9 @@ def test_bestmcp_read_contract(runtime):
     try:
         g = "CTP_LIVE"
         assert client.get_server_status(timeout=2000)["gateways"][g]["state"] == "READY"
+        wallet = client.get_wallet_balances(g, "USDT", timeout=2000)
+        assert not wallet["ok"] and wallet["total"] is None and wallet["wallets"] == []
+        assert wallet["error"] == "BINANCE_SPOT_OFFLINE" and wallet["queried_at"]
         snapshot = client.get_gateway_snapshot(g, timeout=2000)
         for table in ("accounts", "positions"):
             evidence = snapshot["account_positions"][table]
