@@ -10,7 +10,7 @@ $temp = [IO.Directory]::CreateTempSubdirectory('bridge-').FullName
 Push-Location -LiteralPath (Split-Path $PSScriptRoot)
 try {
     $archive = "$temp/python.tar.gz"
-    Invoke-WebRequest $url -OutFile $archive
+    curl.exe --fail --silent --show-error --location --retry 2 --max-time 180 --output $archive $url
     if ((Get-FileHash -LiteralPath $archive).Hash -ne $sha256) {
         throw 'Python runtime SHA256 mismatch'
     }
@@ -26,8 +26,18 @@ try {
 
     uv export --locked --no-default-groups --extra ctp --extra qmt --no-emit-project `
         --output-file "$temp/requirements.txt" --quiet
-    uv pip install --python $python --target $site --link-mode copy --no-deps --strict `
+    # Build the CTP extensions with a development interpreter matching the portable ABI.
+    uv pip install --python 3.13 --target $site --link-mode copy --no-deps --strict `
         -r "$temp/requirements.txt"
+
+    # Verify the packaged native modules without reading the user's vn.py settings.
+    Push-Location -LiteralPath $temp
+    try {
+        New-Item -ItemType Directory -Path '.vntrader' | Out-Null
+        & $python -B -c 'from vnpy_ctp import CtpGateway; from vnpy_ctp.api import MdApi, TdApi'
+    } finally {
+        Pop-Location
+    }
 
     # Omit generated entry points bound to the staging interpreter.
     & $python -B -c @'

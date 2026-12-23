@@ -236,6 +236,7 @@ def test_lost_reply_never_retries(tmp_path, monkeypatch):
 
 
 def test_ctp_offset_and_precision(tmp_path):
+    gate = pytest.importorskip("vnpy_ctp").CtpGateway
     from types import SimpleNamespace
     from bridge.orders import Orders
 
@@ -247,15 +248,15 @@ def test_ctp_offset_and_precision(tmp_path):
     )
     req = OrderRequest("TEST", Exchange.SHFE, Direction.SHORT, OrderType.LIMIT, 4, 100, Offset.CLOSETODAY)
     engine = Orders(runtime)
-    Orders.validate_futures(engine, req, G)
+    Orders.validate_futures(engine, req, G, gate)
     req.offset = Offset.CLOSEYESTERDAY
     with pytest.raises(ValueError, match="INSUFFICIENT_POSITION"):
-        engine.validate_futures(req, G)
+        engine.validate_futures(req, G, gate)
     req.volume = 2
-    engine.validate_futures(req, G)
+    engine.validate_futures(req, G, gate)
     req.offset = Offset.CLOSE
     with pytest.raises(ValueError, match="EXPLICIT_CLOSE"):
-        engine.validate_futures(req, G)
+        engine.validate_futures(req, G, gate)
     req.price = 100.1
     with pytest.raises(ValueError, match="PRICE_TICK"):
-        engine.validate_futures(req, G)
+        engine.validate_futures(req, G, gate)

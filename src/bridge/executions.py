@@ -146,12 +146,12 @@ def attach_history(gate, path, setting, kind, main):
     """Keep observed history separate from active membership after a restart."""
     import hashlib
 
-    account = gate.source_account
+    account = getattr(gate, "source_account", None)
     if kind == "binance_spot":
         account = hashlib.sha256(setting["API Key"].encode()).hexdigest()
     elif kind == "mock":
         account = "USD"
-    if not account:
+    if not account and kind != "ib":
         raise ValueError("ACCOUNT_REQUIRED")
     journal = ExecutionJournal(path, gate.gateway_name)
 
@@ -160,15 +160,23 @@ def attach_history(gate, path, setting, kind, main):
             from copy import copy
 
             row = copy(item)
-            row.source_account = account
+            row.source_account = gate.account if kind == "ib" else account
+            row.source_market = kind
             if kind == "ctp":
                 row.trading_day = getattr(gate, "trading_day", None)
-            journal.record(table, [row])
+            if row.source_account and (kind != "ib" or table != "orders" or hasattr(row, "source_order")):
+                journal.record(table, [row])
             method(item)
 
         return record
 
     def view(table):
+        if kind == "ib":
+            if not gate.account:
+                return []
+            if table == "active_orders":
+                return gate.ib_orders.active_orders()
+            return journal.history(table, gate.account)
         if table == "active_orders":
             return [item for item in main.get_all_active_orders() if item.gateway_name == gate.gateway_name]
         return journal.history(table, account)

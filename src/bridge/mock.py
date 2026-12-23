@@ -25,6 +25,25 @@ class MockGateway(BaseGateway):
         self.cancels = []
         self.active = {}
 
+    @staticmethod
+    def validate_order(req, contract):
+        from decimal import Decimal
+        from vnpy.trader.constant import Offset
+
+        step = Decimal(str(contract.pricetick))
+        price = Decimal(str(req.price))
+        if step <= 0 or price % step or Decimal(str(float(price))) != price:
+            raise ValueError("INVALID_PRICE_TICK")
+        if (
+            req.volume % 1
+            or req.volume < contract.min_volume
+            or req.volume > 2147483647
+            or (contract.max_volume and req.volume > contract.max_volume)
+        ):
+            raise ValueError("INVALID_VOLUME")
+        if req.offset not in (Offset.OPEN, Offset.CLOSE):
+            raise ValueError("EXPLICIT_CLOSE_OFFSET_REQUIRED")
+
     def connect(self, setting):
         if setting.get("fail"):
             raise RuntimeError("MOCK_CONNECTION_FAILURE")

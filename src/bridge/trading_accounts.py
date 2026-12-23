@@ -8,11 +8,8 @@ def trading_account(gateway, kind):
         return "SPOT_PRIMARY"
     if kind == "binance_portfolio":
         return "PORTFOLIO_USD"
-    if kind == "ib":
-        return "IB_PRIMARY" if gateway.api.account and gateway.api.account == gateway.source_account else None
-    if kind == "ctp":
-        api = gateway.td_api
-        return "CTP_PRIMARY" if api.login_status and api.userid and api.userid == gateway.source_account else None
+    if kind in ("ib", "ctp"):
+        return f"{kind.upper()}_PRIMARY" if gateway.account and gateway.account == gateway.source_account else None
     return getattr(gateway, "source_account", None) if kind == "qmt" else None
 
 

@@ -31,7 +31,7 @@ wheels = [
 
 [[package]]
 name = "bridge"
-version = "0.1.0"
+version = "0.2.0"
 source = { editable = "." }
 dependencies = [
     { name = "filelock" },
@@ -71,8 +71,8 @@ requires-dist = [
     { name = "tzlocal" },
     { name = "vnpy", specifier = "==4.6.0" },
     { name = "vnpy-binance", marker = "extra == 'binance'", git = "https://github.com/dsoyet/vnpy_binance.git?rev=621182d52b094da4fd527e8449194d7d166990ae" },
-    { name = "vnpy-ctp", marker = "sys_platform == 'win32' and extra == 'ctp'", specifier = "==6.7.11.4" },
-    { name = "vnpy-ib", marker = "extra == 'ib'", specifier = "==10.45.1.0" },
+    { name = "vnpy-ctp", marker = "sys_platform == 'win32' and extra == 'ctp'", git = "https://github.com/dsoyet/vnpy_ctp.git?rev=f1dcb2191e8bedb39f53254fbb7ecf679e08f0a9" },
+    { name = "vnpy-ib", marker = "extra == 'ib'", git = "https://github.com/dsoyet/vnpy_ib.git?rev=be31c81f36ca556374514cd89eb1a047a77aed53" },
     { name = "vnpy-rpcservice", specifier = "==1.1.0" },
 ]
 provides-extras = ["ctp", "ib", "binance", "qmt"]
@@ -904,26 +904,18 @@ dependencies = [
 
 [[package]]
 name = "vnpy-ctp"
-version = "6.7.11.4"
-source = { registry = "https://pypi.org/simple" }
+version = "6.7.11.6.post1"
+source = { git = "https://github.com/dsoyet/vnpy_ctp.git?rev=f1dcb2191e8bedb39f53254fbb7ecf679e08f0a9#f1dcb2191e8bedb39f53254fbb7ecf679e08f0a9" }
 dependencies = [
     { name = "vnpy" },
-]
-sdist = { url = "https://files.pythonhosted.org/packages/d2/9d/11a64ae00c45c72a9b5527189261fca2ece06f189a7a88b763b7e31c04ff/vnpy_ctp-6.7.11.4.tar.gz", hash = "sha256:c73a432171f9d45c341fa8472bed56e6ca00c97d6e04898dfa65593ff2d6fd2a", size = 12580717, upload-time = "2026-03-29T05:56:22.845Z" }
-wheels = [
-    { url = "https://files.pythonhosted.org/packages/7b/87/c47d6eaa0c91c65235c6bff2066c71e588f1899dfcff284e6f0f6ca3b408/vnpy_ctp-6.7.11.4-cp313-cp313-win_amd64.whl", hash = "sha256:d0ee6bca7ce6c08d7963728ab66f7cb2319ec57472cf5eb3a42547e24f6a79d4", size = 3600801, upload-time = "2026-03-29T05:56:09.364Z" },
 ]
 
 [[package]]
 name = "vnpy-ib"
-version = "10.45.1.0"
-source = { registry = "https://pypi.org/simple" }
+version = "10.45.1.1.post1"
+source = { git = "https://github.com/dsoyet/vnpy_ib.git?rev=be31c81f36ca556374514cd89eb1a047a77aed53#be31c81f36ca556374514cd89eb1a047a77aed53" }
 dependencies = [
     { name = "protobuf" },
-]
-sdist = { url = "https://files.pythonhosted.org/packages/a3/d8/2470db9a3e7b196b50d18971bd18400c9573cc340b0045f72e3a4afdd250/vnpy_ib-10.45.1.0.tar.gz", hash = "sha256:f1df5a12ed330f5e48e32cf50ed14b9cc893b6c82c8465f26b32ed3d9db4daa2", size = 14606, upload-time = "2026-09-13T02:54:18.651Z" }
-wheels = [
-    { url = "https://files.pythonhosted.org/packages/81/05/a9dc99aa23df3ba33480797013253cba517452ecd4b56cba88f57fd650d3/vnpy_ib-10.45.1.0-py3-none-any.whl", hash = "sha256:3f6800c04ce438f837f83267ccd43992242143b4dad7d6a5bea19db450f9de12", size = 13817, upload-time = "2026-09-13T02:54:17.481Z" },
 ]
 
 [[package]]

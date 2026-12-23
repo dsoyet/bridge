@@ -233,7 +233,7 @@ class Orders:
                 gate.prepare_order(req)
                 gate.check_execution_funds(req)
             else:
-                self.validate_futures(req, name)
+                self.validate_futures(req, name, gate)
                 req.price = float(req.price)
                 req.volume = int(req.volume)
             prepared = req
@@ -251,7 +251,7 @@ class Orders:
     def check_ib_funds(self, order, gate, ib_contract):
         evidence = self.runtime.snapshots.view(order["gateway"], "accounts")
         currency = ib_contract.currency
-        account_id = f"{gate.api.account}.{currency}"
+        account_id = f"{gate.account}.{currency}"
         account = next((item for item in evidence["items"] if item.get("accountid") == account_id), None)
         received = evidence.get("confirmed_at") or evidence.get("data_at")
         fresh_seconds = 240
@@ -266,28 +266,15 @@ class Orders:
         if needs_funds and (account.get("available") is None or account["available"] <= 0):
             raise PermissionError("NO_FRESH_AVAILABLE_FUNDS")
 
-    def validate_futures(self, req, name):
-        from vnpy.trader.constant import Offset, Exchange, Direction
+    def validate_futures(self, req, name, gate):
+        from vnpy.trader.constant import Offset, Direction
 
         contract = self.runtime.contract(name, req.vt_symbol)
         if not contract or contract.gateway_name != name:
             raise ValueError("CONTRACT_NOT_AVAILABLE")
-        step = Decimal(str(contract.pricetick))
-        price = Decimal(str(req.price))
-        if step <= 0 or price % step or Decimal(str(float(price))) != price:
-            raise ValueError("INVALID_PRICE_TICK")
-        if (
-            req.volume % 1
-            or req.volume < contract.min_volume
-            or req.volume > 2147483647
-            or (contract.max_volume and req.volume > contract.max_volume)
-        ):
-            raise ValueError("INVALID_VOLUME")
+        gate.validate_order(req, contract)
         if req.offset == Offset.OPEN:
             return
-        split = req.exchange in (Exchange.SHFE, Exchange.INE)
-        if req.offset not in ((Offset.CLOSETODAY, Offset.CLOSEYESTERDAY) if split else (Offset.CLOSE,)):
-            raise ValueError("EXPLICIT_CLOSE_OFFSET_REQUIRED")
         side = Direction.SHORT if req.direction == Direction.LONG else Direction.LONG
         view = self.runtime.snapshots.view(name, "positions")
         if view["state"] != "live":
@@ -296,7 +283,7 @@ class Orders:
         for pos in view["items"]:
             if pos["vt_symbol"] == req.vt_symbol and pos["direction"]["name"] == side.name:
                 qty = pos["volume"]
-                if split:
+                if req.offset in (Offset.CLOSETODAY, Offset.CLOSEYESTERDAY):
                     qty = pos["yd_volume"] if req.offset == Offset.CLOSEYESTERDAY else qty - pos["yd_volume"]
                 available += max(0, qty - pos["frozen"])
         if req.volume > available:
@@ -338,6 +325,24 @@ class Orders:
             (utc_now(), code, request_id),
         )
 
+    @staticmethod
+    def reconcile_ib(gate, key, action):
+        from vnpy.trader.constant import Status
+        order = gate.ib_orders.find_order(key, action)
+        if order is None and gate.account:
+            order = next((row for row in gate.execution_view("orders")
+                          if (getattr(row, "order_ref", None) if action == "submit" else row.orderid) == key), None)
+        if order is None:
+            return None
+        outcome = {
+            Status.NOTTRADED: "ACCEPTED", Status.PARTTRADED: "PARTIALLY_FILLED", Status.ALLTRADED: "FILLED",
+            Status.CANCELLED: "CANCELLED", Status.REJECTED: "REJECTED",
+        }.get(order.status)
+        if outcome is not None and (action != "cancel" or outcome in {"CANCELLED", "FILLED", "REJECTED"}):
+            return outcome, order.vt_orderid
+
+        return None
+
     def result(self, db, row, gate):
         evidence = json.loads(row["evidence"])
         key = evidence.get("order_key")
@@ -363,9 +368,10 @@ class Orders:
         elif key and status not in FINAL and kind != "binance_portfolio":
             if kind == "binance_spot":
                 update = gate.spot_orders.reconcile_intent(key, row["action"], evidence.get("vt_orderid"))
+            elif kind == "ib":
+                update = self.reconcile_ib(gate, key, row["action"])
             else:
-                adapter = gate.ib_orders if kind == "ib" else gate
-                update = adapter.reconcile_intent(key, row["action"])
+                update = gate.reconcile_intent(key, row["action"])
             if update is not None:
                 status, evidence["vt_orderid"] = update
             elif kind == "binance_spot" and time() - datetime.fromisoformat(row["created"]).timestamp() > 20:

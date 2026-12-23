@@ -127,3 +127,33 @@ def test_bestmcp_read_contract(runtime):
                 getattr(client, method)(timeout=2000)
     finally:
         client._context.destroy(linger=0)
+
+
+def test_ctp_commission_rpc_uses_gateway_callback(monkeypatch):
+    from types import SimpleNamespace
+    from vnpy.event import EventEngine
+    from bridge.rpc import CentralRpcEngine
+
+    ctp = pytest.importorskip("vnpy_ctp")
+    gateway = ctp.CtpGateway(EventEngine(), "CTP")
+    gateway.enable_sync()
+    api = gateway.td_api
+    api.userid, api.brokerid, api.login_status = "TEST", "B", True
+    contract = SimpleNamespace(symbol="a2705", vt_symbol="a2705.DCE", gateway_name="CTP")
+    runtime = SimpleNamespace(contract=lambda name, symbol: contract if symbol == contract.vt_symbol else None)
+    engine = SimpleNamespace(main_engine=SimpleNamespace(gateways={"CTP": gateway}, runtime=runtime),
+                             read_on_event_thread=lambda task: task())
+
+    def query(payload, request_id):
+        rates = {side + "RatioBy" + unit: 0.2 for side in ("Open", "Close", "CloseToday")
+                 for unit in ("Money", "Volume")}
+        api.onRspQryInstrumentCommissionRate(payload | rates, {}, request_id, True)
+        return 0
+
+    monkeypatch.setattr(api, "reqQryInstrumentCommissionRate", query)
+    try:
+        result = CentralRpcEngine.get_commission_rate(engine, "CTP", "A2705.DCE")
+        assert result["account"] == "TEST" and result["vt_symbol"] == contract.vt_symbol
+        assert result["gateway"] == "CTP" and result["CloseTodayRatioByVolume"] == 0.2
+    finally:
+        gateway.close()

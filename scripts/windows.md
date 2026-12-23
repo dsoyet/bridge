@@ -2,9 +2,13 @@
 
 ## Build
 
-On Windows x64 use PowerShell 7.4+, Windows tar.exe, uv and Git.
-The build needs network access to Astral, PyPI and the locked CFQuant
-Git revision. It was tested with uv 0.14.0.
+On Windows x64 use PowerShell 7.4+, Windows tar.exe and curl.exe, uv and Git.
+Build in an x64 Visual Studio 2022 Developer PowerShell with MSVC v143,
+a Windows SDK and CPython 3.13 x64 development headers. The locked
+vnpy_ctp Git revision builds its native extensions with Meson and Ninja.
+uv installs the Python build requirements in isolation. The build needs
+access to Astral, PyPI and the locked CFQuant and vnpy_ctp Git revisions.
+The portable runtime includes the CTP DLLs and needs no compiler.
 
 ```powershell
 pwsh -NoProfile -File .\scripts\build-windows.ps1

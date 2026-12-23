@@ -126,8 +126,6 @@ class Runtime:
                 if "logical_name" in entry:
                     self.status.update(entry["name"], logical_name=entry["logical_name"])
                 gateway = self.main.add_gateway(gateway_class(entry["kind"]), entry["name"])
-                if entry["kind"] == "ib":
-                    gateway.api.data_filepath = str(self.root / ".vntrader" / "ib_contract_data.db")
                 instrument(
                     gateway,
                     entry["kind"],
@@ -135,7 +133,7 @@ class Runtime:
                     self.policy,
                     lambda item, name=entry["name"]: item.gateway_name == name,
                     self.position_complete,
-                    snapshots=self.snapshots,
+                    snapshots=self.snapshots, data_dir=self.root / ".vntrader",
                 )
                 if entry["kind"] in {"binance_portfolio", "binance_spot"}:
                     credential = entry.get("setting", {})
@@ -336,13 +334,6 @@ class Runtime:
                 if entry["kind"] == "ib"
                 else None
             )
-            if entry["kind"] == "ib":
-                import socket
-
-                if not setting.get("交易账户"):
-                    raise ValueError("IB_ACCOUNT_REQUIRED")
-                with socket.create_connection((setting["TWS地址"], int(setting["TWS端口"])), timeout=3):
-                    pass
             if self.closed:
                 return
             gate = self.main.gateways[name]

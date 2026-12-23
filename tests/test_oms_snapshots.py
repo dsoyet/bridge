@@ -144,15 +144,17 @@ def test_ctp_matches_request_and_only_accepts_successful_final_fragment(tmp_path
         name = "CTP_LIVE"
         api = runtime.main.gateways[name].td_api
         runtime.status.update(name, network=True, authenticated=True)
-        api.reqQryInvestorPosition({}, 1)
+        api.gateway.contracts["c2701"] = object()
+        api.login_status = api.contract_inited = True
+        api.query_position()
         api.onRspQryInvestorPosition({}, {"ErrorID": 0}, 1, False)
         assert runtime.snapshots.view(name, "positions")["state"] == "unavailable"
-        api.reqQryInvestorPosition({}, 2)
+        api.query_position()
         api.onRspQryInvestorPosition({}, {"ErrorID": 0}, 1, True)
         assert runtime.snapshots.view(name, "positions")["state"] == "unavailable"
         api.onRspQryInvestorPosition({}, {"ErrorID": 0}, 2, True)
         wait_for(lambda: runtime.snapshots.view(name, "positions")["snapshot_at"] is not None)
-        api.reqQryInvestorPosition({}, 3)
+        api.query_position()
         api.onRspQryInvestorPosition({}, {"ErrorID": 4}, 3, False)
         api.onRspQryInvestorPosition({}, {"ErrorID": 0}, 3, True)
         assert runtime.snapshots.view(name, "positions")["state"] == "cached"
@@ -203,26 +205,30 @@ def test_ib_refresh_confirms_unchanged_account_only_after_a_complete_download(tm
 
     from vnpy.event import EVENT_TIMER, Event
 
-    from bridge import gateways
+    import pytest
+    session = pytest.importorskip("vnpy_ib.session")
 
     clock = [0]
-    monkeypatch.setattr(gateways, "time", SimpleNamespace(monotonic=lambda: clock[0]))
+    monkeypatch.setattr(session, "monotonic", lambda: clock[0])
     cfg = configuration(tmp_path, native=(3,))
     runtime = Runtime(cfg)
     try:
         gateway = runtime.main.gateways["IB_LIVE"]
         api = gateway.api
         api.account = gateway.source_account = "TEST123"
-        for method in ("reqPositions", "reqAllOpenOrders", "reqExecutions", "reqCompletedOrders"):
+        for method in ("reqAllOpenOrders", "reqExecutions", "reqCompletedOrders"):
             monkeypatch.setattr(api.client, method, lambda *args: None)
         subscribe = Mock()
         monkeypatch.setattr(api.client, "reqAccountUpdates", subscribe)
         api.status = True
         refresh = next(handler for handler in gateway.event_engine._handlers[EVENT_TIMER]
-                       if handler.__name__ == "refresh_native_state")
+                       if handler == gateway.ib_orders.refresh)
         def account_view():
             return runtime.snapshots.view("IB_LIVE", "accounts")
+        api.managedAccounts(api.account)
         api.nextValidId(1)
+        subscribe.assert_called_once_with(True, api.account)
+        subscribe.reset_mock()
         api.updateAccountValue("NetLiquidation", "100", "USD", api.account)
         api.accountDownloadEnd("OTHER")
         assert runtime.snapshots.view("IB_LIVE", "accounts")["state"] == "unavailable"

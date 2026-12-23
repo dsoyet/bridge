@@ -1,12 +1,12 @@
 [project]
 name = "bridge"
-version = "0.1.0"
+version = "0.2.0"
 requires-python = ">=3.13,<3.14"
 dependencies = ["vnpy==4.6.0", "vnpy-rpcservice==1.1.0", "filelock>=3.20,<5", "tzlocal", "pyzmq"]
 
 [project.optional-dependencies]
-ctp = ["vnpy-ctp==6.7.11.4 ; sys_platform == 'win32'"]
-ib = ["vnpy-ib==10.45.1.0", "ibapi==10.45.1"]
+ctp = ["vnpy-ctp==6.7.11.6.post1 ; sys_platform == 'win32'"]
+ib = ["vnpy-ib==10.45.1.1.post1", "ibapi==10.45.1"]
 binance = ["vnpy-binance==2026.8.5.post1"]
 qmt = [
     "cfquant ; sys_platform == 'win32'",
@@ -20,6 +20,8 @@ requires = ["hatchling"]
 build-backend = "hatchling.build"
 
 [tool.uv.sources]
+vnpy-ib = { git = "https://github.com/dsoyet/vnpy_ib.git", rev = "be31c81f36ca556374514cd89eb1a047a77aed53" }
+vnpy-ctp = { git = "https://github.com/dsoyet/vnpy_ctp.git", rev = "f1dcb2191e8bedb39f53254fbb7ecf679e08f0a9" }
 vnpy-binance = { git = "https://github.com/dsoyet/vnpy_binance.git", rev = "621182d52b094da4fd527e8449194d7d166990ae" }
 ibapi = { url = "https://simulation.vnpy.com/packages/ibapi-10.45.1-py3-none-any.whl" }
 cfquant = { git = "https://github.com/dsoyet/cfquant.git", rev = "f1540c86ec315ab09afbd07e8403c537515e22a8" }

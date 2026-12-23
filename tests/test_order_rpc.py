@@ -59,14 +59,15 @@ def test_ib_gtc_and_mock_submission(tmp_path):
         }
     )
     gate.source_account = "SIM_ACCOUNT"
-    gate.api = SimpleNamespace(account="SIM_ACCOUNT")
+    gate.account = "SIM_ACCOUNT"
+    gate.execution_view = lambda _: []
     gate.ib_orders = Mock()
     gate.ib_orders.prepare.return_value = (
         SimpleNamespace(currency="USD", conId=101, multiplier="1"),
         object(),
         {"quantity_step": "1"},
     )
-    gate.ib_orders.reconcile_intent.return_value = None
+    gate.ib_orders.find_order.return_value = None
     order = dict(
         account="IB_PRIMARY",
         offset="NONE",
@@ -87,3 +88,20 @@ def test_ib_gtc_and_mock_submission(tmp_path):
         assert rpc.route("send_order", request, G, order)["state"] == "PENDING"
     assert gate.ib_orders.prepare.call_args.args[1] == "GTC"
     gate.ib_orders.place_prepared_order.assert_called_once()
+
+    # A transport failure after dispatch must survive a restart without a second submission.
+    from vnpy.trader.constant import Status
+
+    gate.ib_orders.place_prepared_order.side_effect = TimeoutError
+    lost = "02" * 16
+    unknown = rpc.route("send_order", lost, G, order)
+    assert unknown["state"] == "UNKNOWN"
+    restored = Orders(rpc.runtime)
+    assert restored.route("send_order", lost, G, order)["state"] == "UNKNOWN"
+    gate.execution_view = lambda _: [
+        SimpleNamespace(order_ref=unknown["order_key"], vt_orderid=G + ".101", status=Status.ALLTRADED)
+    ]
+    recovered = restored.operation(lost, G, "IB_PRIMARY")
+    assert recovered["state"] == "FILLED" and recovered["vt_orderid"] == G + ".101"
+    assert restored.route("send_order", lost, G, order)["state"] == "FILLED"
+    assert gate.ib_orders.place_prepared_order.call_count == 2

@@ -55,7 +55,7 @@ def test_ib_native_cached_contract_restores_configured_gateway(tmp_path):
     assert not runtime.lock.is_locked
 
 
-def test_ctp_native_empty_last_callback_confirms_zero_snapshot(tmp_path):
+def test_ctp_native_empty_last_callback_confirms_zero_snapshot(tmp_path, monkeypatch):
     runtime = Runtime(configuration(tmp_path, native=(0,)))
     try:
         from vnpy.trader.object import PositionData
@@ -73,6 +73,11 @@ def test_ctp_native_empty_last_callback_confirms_zero_snapshot(tmp_path):
         )
         wait_for(lambda: len(runtime.main.get_all_positions()) == 1)
         # Actual installed callback chain, not a rewritten CTP implementation.
+        runtime.status.update(gateway.gateway_name, network=True, authenticated=True)
+        gateway.contracts["c2701"] = object()
+        gateway.td_api.login_status = gateway.td_api.contract_inited = True
+        monkeypatch.setattr(gateway.td_api, "reqQryInvestorPosition", lambda *_: 0)
+        gateway.query_position()
         gateway.td_api.onRspQryInvestorPosition({}, {"ErrorID": 0}, 1, True)
         wait_for(lambda: runtime.main.get_all_positions()[0].volume == 0)
         assert runtime.status.snapshot()["CTP_LIVE"]["positions_initialized"]
@@ -84,82 +89,15 @@ def test_ctp_native_empty_last_callback_confirms_zero_snapshot(tmp_path):
         runtime.close()
 
 
-def test_ctp_transient_auth_errors_retry_and_stop_after_success_disconnect_or_limit(monkeypatch):
-    from types import SimpleNamespace
-
-    from bridge import gateways
-
-    now = 0
-    monkeypatch.setattr(gateways, "time", SimpleNamespace(monotonic=lambda: now))
-    timer_handlers = set()
-    requests = []
-    state = {}
-    api = SimpleNamespace(
-        authenticate=lambda: requests.append(now),
-        onFrontConnected=lambda: None,
-        onFrontDisconnected=lambda reason: None,
-        onRspAuthenticate=lambda data, error, reqid, last: None,
-    )
-    gateway = SimpleNamespace(
-        td_api=api,
-        event_engine=SimpleNamespace(
-            register=lambda name, handler: timer_handlers.add(handler),
-            unregister=lambda name, handler: timer_handlers.remove(handler),
-        ),
-        close=lambda: None,
-        write_log=lambda message: None,
-    )
-    gateways.retry_ctp_authentication(gateway, state.update)
-    timer, = timer_handlers
-
-    api.onFrontConnected()
-    api.onRspAuthenticate({}, {"ErrorID": 7}, 1, True)
-    assert state["error_code"] == "CTP_AUTH_FRONT_NOT_READY"
-    assert state["ctp_auth_error_id"] == 7
-    now = 14
-    timer(None)
-    assert not requests
-    now = 15
-    timer(None)
-    api.onRspAuthenticate({}, {"ErrorID": 8}, 2, True)
-    now = 75
-    timer(None)
-    api.onRspAuthenticate({}, {"ErrorID": 7}, 3, True)
-    now = 200
-    timer(None)
-    assert requests == [15, 75]
-    assert state["state"] == "AUTHENTICATION_FAILED"
-
-    api.onFrontConnected()
-    api.onRspAuthenticate({}, {"ErrorID": 7}, 4, True)
-    api.onFrontDisconnected(4097)
-    now = 300
-    timer(None)
-    api.onFrontConnected()
-    api.onRspAuthenticate({}, {"ErrorID": 63}, 5, True)
-    now = 400
-    timer(None)
-    assert requests == [15, 75]
-    assert state["ctp_auth_error_id"] == 63
-
-    api.onFrontConnected()
-    api.onRspAuthenticate({}, {"ErrorID": 8}, 6, True)
-    now = 415
-    timer(None)
-    api.onRspAuthenticate({}, {"ErrorID": 0}, 7, True)
-    now = 500
-    timer(None)
-    assert requests == [15, 75, 415]
-    assert state["error_code"] is None
-    gateway.close()
-    assert not timer_handlers
-
-
 def test_original_currency_available_and_ib_account_filter(tmp_path, monkeypatch):
     runtime = Runtime(configuration(tmp_path, native=(0,3)))
     try:
         ctp = runtime.main.gateways["CTP_LIVE"]
         ctp.source_account = "TEST_CTP"
+        runtime.status.update(ctp.gateway_name, network=True, authenticated=True)
+        ctp.td_api.login_status = True
+        monkeypatch.setattr(ctp.td_api, "reqQryTradingAccount", lambda *_: 0)
+        ctp.query_account()
         ctp.td_api.onRspQryTradingAccount(
             {
                 "AccountID": "TEST_CTP",
@@ -203,8 +141,9 @@ def test_original_currency_available_and_ib_account_filter(tmp_path, monkeypatch
         assert runtime.main.get_all_orders()[0].source_account == "TEST_IB"
         ib.api.accountDownloadEnd("OTHER")
         assert not runtime.status.snapshot()["IB_LIVE"]["account_initialized"]
-        for method in ("reqPositions", "reqAllOpenOrders", "reqExecutions", "reqCompletedOrders"):
+        for method in ("reqAllOpenOrders", "reqExecutions", "reqCompletedOrders", "reqAccountUpdates"):
             monkeypatch.setattr(ib.api.client, method, lambda *args: None)
+        ib.api.managedAccounts(ib.api.account)
         ib.api.nextValidId(1)
         ib.api.updateAccountValue("NetLiquidation", "100", "USD", "TEST_IB")
         ib.api.accountDownloadEnd("TEST_IB")

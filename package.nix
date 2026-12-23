@@ -5,7 +5,7 @@ let
 in
 py.buildPythonApplication {
   pname = "bridge";
-  version = "0.1.0";
+  version = "0.2.0";
   pyproject = true;
   src = lib.fileset.toSource {
     root = ./.;
@@ -27,7 +27,7 @@ py.buildPythonApplication {
   nativeCheckInputs = [ py.pytestCheckHook ];
   pythonImportsCheck = [
     "bridge" "bridge.cli" "bridge.rpc" "bridge.service"
-  ] ++ lib.optionals withIB [ "vnpy_ib" "ibapi" ]
+  ] ++ lib.optionals withIB [ "vnpy_ib" "vnpy_ib.session" "ibapi" ]
     ++ lib.optionals withBinance [ "vnpy_binance.portfolio_gateway" "vnpy_binance.spot_gateway" "vnpy_binance.portfolio" "vnpy_binance.binance_income" "vnpy_binance.wallet" "bridge.portfolio" "vnpy_rest" "vnpy_websocket" ];
 
   meta.mainProgram = "bridge";
