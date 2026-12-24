@@ -180,13 +180,13 @@ class Orders:
         from vnpy.trader.object import OrderRequest
 
         name = order["gateway"]
-        native = kind in ("ctp", "qmt", "mock")
+        native = kind in ("ctp", "sopt", "qmt", "mock")
         evidence = dict(vt_orderid=order.get("vt_orderid"), gateway_received=False, checks={"native": True})
         if native:
             evidence.update(server=self.runtime.instance_id, trading_day=getattr(gate, "trading_day", None))
         if action == "cancel":
             oid = order["vt_orderid"]
-            if kind == "qmt":
+            if kind in ("qmt", "sopt"):
                 target = next((o for o in gate.execution_view("active_orders") if o.vt_orderid == oid), None)
             else:
                 target = self.runtime.main.get_order(oid)
@@ -201,6 +201,8 @@ class Orders:
                 evidence["order_key"] = market.cancel_key(target)
             else:
                 evidence["order_key"] = target.orderid
+            if kind == "sopt":
+                evidence["cancel_reference"] = order["client_order_id"]
             return evidence, target
 
         # Preserve the venue reference derived from the entire request ID.
@@ -233,7 +235,7 @@ class Orders:
                 gate.prepare_order(req)
                 gate.check_execution_funds(req)
             else:
-                self.validate_futures(req, name, gate)
+                self.validate_native(req, name, gate, kind)
                 req.price = float(req.price)
                 req.volume = int(req.volume)
             prepared = req
@@ -266,13 +268,18 @@ class Orders:
         if needs_funds and (account.get("available") is None or account["available"] <= 0):
             raise PermissionError("NO_FRESH_AVAILABLE_FUNDS")
 
-    def validate_futures(self, req, name, gate):
+    def validate_native(self, req, name, gate, kind):
         from vnpy.trader.constant import Offset, Direction
 
         contract = self.runtime.contract(name, req.vt_symbol)
         if not contract or contract.gateway_name != name:
             raise ValueError("CONTRACT_NOT_AVAILABLE")
         gate.validate_order(req, contract)
+        if kind == "sopt":
+            funds = self.runtime.snapshots.view(name, "accounts")
+            if funds["state"] != "live" or len(funds["items"]) != 1:
+                raise PermissionError("NO_FRESH_AVAILABLE_FUNDS")
+            gate.check_funds(req, contract, funds["items"][0]["available"])
         if req.offset == Offset.OPEN:
             return
         side = Direction.SHORT if req.direction == Direction.LONG else Direction.LONG
@@ -299,8 +306,11 @@ class Orders:
                 with gate.order_lock:
                     gate.cancel_order(prepared.create_cancel_request())
             else:
-                self.runtime.main.cancel_order(prepared.create_cancel_request(), name)
-        elif kind in ("ctp", "qmt", "mock"):
+                cancel = prepared.create_cancel_request()
+                if kind == "sopt":
+                    cancel.reference = evidence["cancel_reference"]
+                self.runtime.main.cancel_order(cancel, name)
+        elif kind in ("ctp", "sopt", "qmt", "mock"):
             oid = self.runtime.main.send_order(prepared, name)
             if kind != "qmt":
                 if not oid or not oid.startswith(name + "."):
@@ -348,13 +358,22 @@ class Orders:
         key = evidence.get("order_key")
         status = row["status"]
         kind = self.runtime.entry(row["gateway"])["kind"]
-        if status not in FINAL and kind in ("ctp", "mock"):
+        if status not in FINAL and kind in ("ctp", "sopt", "mock"):
             if evidence["server"] != self.runtime.instance_id or evidence.get("trading_day") != getattr(
                 gate, "trading_day", None
             ):
                 status = "UNKNOWN"
-            elif evidence["vt_orderid"]:
-                native = self.runtime.main.get_order(evidence["vt_orderid"])
+            elif kind == "sopt" and row["action"] == "cancel" and gate.cancel_rejected(row["id"]):
+                status = "REJECTED"
+            elif evidence["vt_orderid"] or kind == "sopt":
+                if kind == "sopt":
+                    native = gate.reported_order(key)
+                    if native is None:
+                        status = "UNKNOWN"
+                    else:
+                        evidence["vt_orderid"] = native.vt_orderid
+                else:
+                    native = self.runtime.main.get_order(evidence["vt_orderid"])
                 if native and native.gateway_name == row["gateway"]:
                     current = {
                         "NOTTRADED": "ACCEPTED",
@@ -365,6 +384,9 @@ class Orders:
                     }.get(native.status.name)
                     if current and (row["action"] == "submit" or current in FINAL):
                         status = current
+                if (kind == "sopt" and status == "PENDING"
+                        and time() - datetime.fromisoformat(row["created"]).timestamp() > 20):
+                    status = "UNKNOWN"
         elif key and status not in FINAL and kind != "binance_portfolio":
             if kind == "binance_spot":
                 update = gate.spot_orders.reconcile_intent(key, row["action"], evidence.get("vt_orderid"))
@@ -391,7 +413,7 @@ class Orders:
             )
             self.audit(db, row["id"], status)
         result = {"request_id": row["id"], "state": status, **evidence}
-        if kind not in ("ctp", "mock"):
+        if kind not in ("ctp", "sopt", "mock"):
             result["ok"] = status != "REJECTED"
         return result
 

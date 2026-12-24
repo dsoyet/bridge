@@ -8,7 +8,7 @@ def trading_account(gateway, kind):
         return "SPOT_PRIMARY"
     if kind == "binance_portfolio":
         return "PORTFOLIO_USD"
-    if kind in ("ib", "ctp"):
+    if kind in ("ib", "ctp", "sopt"):
         return f"{kind.upper()}_PRIMARY" if gateway.account and gateway.account == gateway.source_account else None
     return getattr(gateway, "source_account", None) if kind == "qmt" else None
 
@@ -30,7 +30,7 @@ def trading_ready(runtime, name, row, account):
     gate = runtime.main.gateways[name]
     if kind == "binance_spot":
         return row["orders_initialized"] and row["user_stream_connected"] and gate.spot_orders.can_trade
-    if kind in ("ib", "qmt", "mock") and not (row["orders_initialized"] and row["trades_initialized"]):
+    if kind in ("ib", "qmt", "sopt", "mock") and not (row["orders_initialized"] and row["trades_initialized"]):
         return False
     if kind == "binance_portfolio" and not (
         row["orders_initialized"]

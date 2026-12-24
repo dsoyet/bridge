@@ -248,15 +248,122 @@ def test_ctp_offset_and_precision(tmp_path):
     )
     req = OrderRequest("TEST", Exchange.SHFE, Direction.SHORT, OrderType.LIMIT, 4, 100, Offset.CLOSETODAY)
     engine = Orders(runtime)
-    Orders.validate_futures(engine, req, G, gate)
+    Orders.validate_native(engine, req, G, gate, "ctp")
     req.offset = Offset.CLOSEYESTERDAY
     with pytest.raises(ValueError, match="INSUFFICIENT_POSITION"):
-        engine.validate_futures(req, G, gate)
+        engine.validate_native(req, G, gate, "ctp")
     req.volume = 2
-    engine.validate_futures(req, G, gate)
+    engine.validate_native(req, G, gate, "ctp")
     req.offset = Offset.CLOSE
     with pytest.raises(ValueError, match="EXPLICIT_CLOSE"):
-        engine.validate_futures(req, G, gate)
+        engine.validate_native(req, G, gate, "ctp")
     req.price = 100.1
     with pytest.raises(ValueError, match="PRICE_TICK"):
-        engine.validate_futures(req, G, gate)
+        engine.validate_native(req, G, gate, "ctp")
+
+def test_sopt_snapshots_recovery_and_execution(tmp_path, monkeypatch):
+    pytest.importorskip("vnpy_sopt", exc_type=ModuleNotFoundError)
+    cfg, client = server(tmp_path)
+    name, account = "OPTIONS", "SOPT_PRIMARY"
+    entry = cfg["gateways"][0]
+    entry.update(name=name, kind="sopt", auto_connect=False, setting={"用户名": "TEST"})
+    run = Runtime(cfg)
+    try:
+        gate = run.main.gateways[name]
+        td = gate.td_api
+        sent = []
+        cancels = []
+        monkeypatch.setattr(gate, "connect", lambda _: None)
+        for method in (
+            "reqAuthenticate", "reqUserLogin", "reqSettlementInfoConfirm", "reqQryInstrument",
+            "reqQryOrder", "reqQryTrade", "reqQryTradingAccount", "reqQryInvestorPosition",
+        ):
+            monkeypatch.setattr(td, method, lambda *_: 0)
+        monkeypatch.setattr(td, "reqOrderInsert", lambda req, _: sent.append(req) or 0)
+        monkeypatch.setattr(td, "reqOrderAction", lambda req, _: cancels.append(req) or 0)
+        run._connect(entry)
+        td.userid, td.brokerid = "TEST", "9999"
+        instrument = dict(
+            ProductClass="7", InstrumentID="90000001", InstrumentName="Test", ExchangeID="SZSE",
+            UnderlyingInstrID="159919", VolumeMultiple=10000, PriceTick=0.0001, IsTrading=1,
+            MinBuyVolume=1, MinSellVolume=1, MinLimitOrderVolume=1, MaxLimitOrderVolume=50,
+            OptionsType="2", DeliveryYear=2026, DeliveryMonth=12, StrikePrice=4.0,
+            ExpireDate="20261223", InstrumentCode="159919P2612M04000",
+        )
+        funds = dict(AccountID="TEST", CurrencyID="CNY", Balance=5000, Available=800,
+                     FrozenMargin=100, FrozenCash=20, FrozenCommission=5, OptionValue=-200)
+
+        def sync(session):
+            td.next_query = 0
+            td.onFrontConnected()
+            td.onRspAuthenticate({"UserID": "TEST"}, {}, td.reqid, True)
+            td.onRspUserLogin(dict(UserID="TEST", BrokerID="9999", TradingDay="20261201",
+                                   FrontID=1, SessionID=session), {}, td.reqid, True)
+            td.onRspSettlementInfoConfirm({}, {}, td.reqid, True)
+            td.onRspQryInstrument(instrument, {}, td.reqid, True)
+            for callback in (td.onRspQryOrder, td.onRspQryTrade):
+                td.next_query = 0
+                td.poll()
+                callback({}, {}, td.reqid, True)
+            td.next_query = 0
+            gate.query_account()
+            td.onRspQryTradingAccount(funds, {}, td.reqid, False)
+            assert run.snapshots.view(name, "accounts")["state"] != "live"
+            td.onRspQryTradingAccount({}, {}, td.reqid, True)
+            td.next_query = 0
+            gate.query_position()
+            td.onRspQryInvestorPosition({}, {}, td.reqid, True)
+            assert run.status.snapshot()[name]["state"] == "READY"
+
+        sync(2)
+        with Client("test", client) as c:
+            assert c.capabilities(name)["trading_account"] == account
+            assert c.get_positions(name) == c.get_orders(name) == c.get_trades(name) == []
+            history = c.trade_history_status(name)
+            assert history["sync_complete"] and history["trading_day"] == "20261201"
+            assert history["state"] == "synchronized_empty" and not history["native_cross_day_query"]
+            row, = c.get_accounts(name)
+            assert (row.balance, row.available, row.frozen) == (5000, 800, 125)
+            view = c.snapshot(name)["account_positions"]["accounts"]["items"][0]
+            assert view["extra"]["equity"] == 4800 and view["source_currency"] == "CNY"
+            req = OrderRequest("90000001", Exchange.SZSE, Direction.LONG, OrderType.LIMIT, 2, 0.05, Offset.OPEN)
+
+            def submit(key):
+                return c.submit(name, account, req, request_id=key, time_in_force="DAY")
+
+            assert submit(uuid4().hex)["state"] == "REJECTED"
+            req.volume = 1
+            req.offset = Offset.CLOSE
+            assert submit(uuid4().hex)["state"] == "REJECTED"
+            req.offset = Offset.OPEN
+            key = uuid4().hex
+            oid = submit(key)["vt_orderid"]
+            assert submit(key)["vt_orderid"] == oid and len(sent) == 1
+            td.onRtnOrder(dict(sent[0], FrontID=1, SessionID=2, OrderSysID="X", OrderStatus="3",
+                               InsertDate="20261201", InsertTime="10:00:00", VolumeTraded=0))
+            wait_for(lambda: c.operation(name, account, key)["state"] == "ACCEPTED")
+            cancel = uuid4().hex
+            c.cancel(name, account, oid, request_id=cancel)
+            assert cancels[0]["ExchangeID"] == "SZSE"
+            td.onErrRtnOrderAction(cancels[0], {"ErrorID": 22})
+            assert c.operation(name, account, cancel)["state"] == "REJECTED"
+            assert c.operation(name, account, key)["state"] == "ACCEPTED"
+            td.onRtnTrade(dict(ExchangeID="SZSE", InstrumentID=req.symbol, TradeID="1", OrderSysID="X",
+                               TradeDate="20261201", TradeTime="10:01:00", Price=0.05, Volume=1,
+                               Direction="0", OffsetFlag="0"))
+            assert c.get_trades(name)[0].vt_orderid == oid
+            assert c.trade_history_status(name)["state"] == "synchronized"
+            td.next_query = 0
+            gate.query_position()
+            old = td.reqid
+            td.onFrontDisconnected(1)
+            td.onRspQryInvestorPosition({}, {}, old, True)
+            assert run.snapshots.view(name, "positions")["state"] != "live"
+            assert c.operation(name, account, key)["state"] == "UNKNOWN"
+            sync(3)
+            assert c.operation(name, account, key)["state"] == "UNKNOWN"
+            assert submit(key)["state"] == "UNKNOWN"
+            assert len(sent) == len(cancels) == 1
+            assert not c.get_orders(name, active=True)
+    finally:
+        run.close()

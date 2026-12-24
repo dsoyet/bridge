@@ -5,10 +5,10 @@
 On Windows x64 use PowerShell 7.4+, Windows tar.exe and curl.exe, uv and Git.
 Build in an x64 Visual Studio 2022 Developer PowerShell with MSVC v143,
 a Windows SDK and CPython 3.13 x64 development headers. The locked
-vnpy_ctp Git revision builds its native extensions with Meson and Ninja.
+vnpy_ctp and vnpy_sopt Git revisions build their native extensions with Meson and Ninja.
 uv installs the Python build requirements in isolation. The build needs
-access to Astral, PyPI and the locked CFQuant and vnpy_ctp Git revisions.
-The portable runtime includes the CTP DLLs and needs no compiler.
+access to Astral, PyPI and the locked CFQuant, vnpy_ctp and vnpy_sopt Git revisions.
+The portable runtime includes the CTP and SOPT DLLs and needs no compiler.
 
 ```powershell
 pwsh -NoProfile -File .\scripts\build-windows.ps1
@@ -16,7 +16,7 @@ pwsh -NoProfile -File .\scripts\build-windows.ps1
 
 The script verifies the pinned Astral CPython 3.13.18 archive, reads the
 version from pyproject.toml and exports the locked dependencies with only
-the ctp and qmt extras. It installs copies into a fresh temporary directory,
+the ctp, sopt and qmt extras. It installs copies into a fresh temporary directory,
 adds the Bridge Python sources and writes both files under dist.
 
 - `bridge-<version>-windows-x86_64.zip`
@@ -67,7 +67,7 @@ installation.
 
 ## Native dependencies
 
-The archive includes the CTP market data and trading DLLs, CFQuant's
+The archive includes the CTP and SOPT market data and trading DLLs, CFQuant's
 Python client and its native dependencies, including pywin32 and Frida.
 The QMT gateway still needs a separately configured local CFQuant Lite
 center for live operation. Doctor checks plugin discovery only.

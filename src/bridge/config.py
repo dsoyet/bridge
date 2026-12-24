@@ -4,7 +4,7 @@ import os
 import re
 from pathlib import Path
 
-KINDS = {"ctp", "binance_spot", "binance_portfolio", "ib", "mock", "qmt"}
+KINDS = {"ctp", "sopt", "binance_spot", "binance_portfolio", "ib", "mock", "qmt"}
 
 
 def load(path):

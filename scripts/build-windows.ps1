@@ -24,9 +24,9 @@ try {
     $version = & $python -B -c 'import tomllib; print(tomllib.load(open("pyproject.toml","rb"))["project"]["version"])'
     $name = "bridge-$version-windows-x86_64"
 
-    uv export --locked --no-default-groups --extra ctp --extra qmt --no-emit-project `
+    uv export --locked --no-default-groups --extra ctp --extra sopt --extra qmt --no-emit-project `
         --output-file "$temp/requirements.txt" --quiet
-    # Build the CTP extensions with a development interpreter matching the portable ABI.
+    # Build the CTP and SOPT extensions with a development interpreter matching the portable ABI.
     uv pip install --python 3.13 --target $site --link-mode copy --no-deps --strict `
         -r "$temp/requirements.txt"
 
@@ -35,6 +35,7 @@ try {
     try {
         New-Item -ItemType Directory -Path '.vntrader' | Out-Null
         & $python -B -c 'from vnpy_ctp import CtpGateway; from vnpy_ctp.api import MdApi, TdApi'
+        & $python -B -c 'from vnpy_sopt import SoptGateway; from vnpy_sopt.api import MdApi, TdApi'
     } finally {
         Pop-Location
     }

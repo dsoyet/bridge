@@ -14,6 +14,7 @@ from .time_semantics import utc_time
 def gateway_class(kind):
     module, name, extra = {
         "ctp": ("vnpy_ctp", "CtpGateway", "ctp"),
+        "sopt": ("vnpy_sopt", "SoptGateway", "sopt"),
         "ib": ("vnpy_ib", "IbGateway", "ib"),
         "binance_spot": ("vnpy_binance", "BinanceSpotGateway", "binance"),
         "binance_portfolio": ("vnpy_binance", "BinancePortfolioGateway", "binance"),
@@ -103,7 +104,7 @@ def instrument(gateway, kind, status, policy, collision_check, position_complete
 
         return publish
 
-    if kind in ("ib", "ctp") or kind.startswith("binance"):
+    if kind in ("ib", "ctp", "sopt") or kind.startswith("binance"):
         gateway.begin_snapshot = begin_snapshot
         gateway.observe_state = update
 
@@ -127,7 +128,7 @@ def instrument(gateway, kind, status, policy, collision_check, position_complete
                 )
             if kind.startswith("binance") and hasattr(data, "accountid"):
                 data.source_currency = getattr(data, "quote_currency", data.accountid)
-            elif kind in ("qmt", "ctp", "ib"):
+            elif kind in ("qmt", "ctp", "sopt", "ib"):
                 data.source_currency = getattr(data, "source_currency", None)
             else:
                 data.source_currency = None
@@ -153,9 +154,10 @@ def instrument(gateway, kind, status, policy, collision_check, position_complete
             original(data)
 
         setattr(gateway, method, emit)
-    if kind == "ctp":
+    if kind in ("ctp", "sopt"):
         gateway.on_connection_lost = disconnect
-        gateway.enable_sync()
+        if kind == "ctp":
+            gateway.enable_sync()
     elif kind == "ib":
         from .executions import attach_history
 

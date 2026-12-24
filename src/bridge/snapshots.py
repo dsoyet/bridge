@@ -15,7 +15,7 @@ from time import monotonic
 
 TABLES = {"accounts": ("account_initialized", "vt_accountid"),
           "positions": ("positions_initialized", "vt_positionid")}
-SAFE_EXTRA = {"position_side", "available_status", "actual_equity_usd", "position_mode"}
+SAFE_EXTRA = {"position_side", "available_status", "actual_equity_usd", "position_mode", "option_value", "equity"}
 VERSION = 1
 
 
@@ -155,7 +155,7 @@ class SnapshotStore:
                     and status[TABLES[table][0]]
                     and self.tokens.get(key) == live["confirmed"]):
                 age=(utc_now()-datetime.fromisoformat(live["confirmed_at"])).total_seconds()
-                limit={"ib":240,"ctp":45,"qmt":10,"binance_portfolio":45}.get(status["kind"])
+                limit={"ib":240,"ctp":45,"sopt":45,"qmt":10,"binance_portfolio":45}.get(status["kind"])
                 state="stale" if limit and not 0<=age<=limit else "live"
                 entry=live
             elif saved:

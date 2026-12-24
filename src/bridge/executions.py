@@ -3,6 +3,7 @@
 import json
 import sqlite3
 from contextlib import closing
+from copy import copy
 from dataclasses import fields
 from datetime import datetime
 from decimal import Decimal
@@ -157,12 +158,10 @@ def attach_history(gate, path, setting, kind, main):
 
     def wrap(method, table):
         def record(item):
-            from copy import copy
-
             row = copy(item)
             row.source_account = gate.account if kind == "ib" else account
             row.source_market = kind
-            if kind == "ctp":
+            if kind in ("ctp", "sopt"):
                 row.trading_day = getattr(gate, "trading_day", None)
             if row.source_account and (kind != "ib" or table != "orders" or hasattr(row, "source_order")):
                 journal.record(table, [row])
@@ -178,6 +177,12 @@ def attach_history(gate, path, setting, kind, main):
                 return gate.ib_orders.active_orders()
             return journal.history(table, gate.account)
         if table == "active_orders":
+            if kind == "sopt":
+                rows = [copy(item) for item in gate.active_orders()]
+                for row in rows:
+                    row.source_market = kind
+                    row.source_account = account
+                return rows
             return [item for item in main.get_all_active_orders() if item.gateway_name == gate.gateway_name]
         return journal.history(table, account)
 

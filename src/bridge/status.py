@@ -83,6 +83,7 @@ class Status:
                     and row["positions_initialized"]
                     and (row["kind"] != "binance_portfolio" or row["orders_initialized"])
                     and (row["kind"] != "ib" or row["trading_events_connected"])
+                    and (row["kind"] != "sopt" or (row["orders_initialized"] and row["trades_initialized"]))
                     and streams
                 ):
                     row["state"] = "READY"

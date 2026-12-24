@@ -50,6 +50,20 @@ symbol = "TEST"
 fill = true
 
 [[server.gateways]]
+name = "SOPT"
+kind = "sopt"
+enabled = false
+auto_connect = true
+[server.gateways.setting]
+"用户名" = "EXAMPLE"
+"密码" = "EXAMPLE"
+"经纪商代码" = "EXAMPLE"
+"交易服务器" = "tcp://example.invalid:1234"
+"行情服务器" = "tcp://example.invalid:5678"
+"产品名称" = "EXAMPLE"
+"授权编码" = "EXAMPLE"
+
+[[server.gateways]]
 name = "CTP"
 kind = "ctp"
 enabled = false

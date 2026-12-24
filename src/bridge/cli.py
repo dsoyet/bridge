@@ -38,6 +38,7 @@ def doctor(cfg):
     modules = {
         "ib": "vnpy_ib",
         "ctp": "vnpy_ctp",
+        "sopt": "vnpy_sopt",
         "binance_spot": "vnpy_binance",
         "binance_portfolio": "vnpy_binance",
         "qmt": "cfquant",

@@ -240,7 +240,7 @@ class Runtime:
             received = None
         age = max(0.0, monotonic() - received[1]) if received else None
         if (
-            row["kind"] in {"qmt", "binance_portfolio"}
+            row["kind"] in {"qmt", "sopt", "binance_portfolio"}
             and tick is not None
             and tick.datetime is not None
             and tick.datetime.utcoffset() is not None
@@ -329,7 +329,7 @@ class Runtime:
                 setting["enable_trading"] = self.policy.allow_trading
             self.main.gateways[name].source_account = (
                 setting.get("用户名")
-                if entry["kind"] == "ctp"
+                if entry["kind"] in ("ctp", "sopt")
                 else setting.get("交易账户")
                 if entry["kind"] == "ib"
                 else None
@@ -337,7 +337,7 @@ class Runtime:
             if self.closed:
                 return
             gate = self.main.gateways[name]
-            if entry["kind"] in ("ctp", "binance_spot", "mock") and not hasattr(gate, "execution_view"):
+            if entry["kind"] in ("ctp", "sopt", "binance_spot", "mock") and not hasattr(gate, "execution_view"):
                 from .executions import attach_history
 
                 attach_history(gate, self.snapshots.path, setting, entry["kind"], self.main)

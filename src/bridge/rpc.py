@@ -304,7 +304,7 @@ class CentralRpcEngine(RpcEngine):
             "scope": row.get("trade_history_scope"),
             "symbols": symbols,
         }
-        if row["kind"] == "qmt":
+        if row["kind"] in ("qmt", "sopt"):
             result.update(
                 sync_complete=row.get("trade_history_sync_complete", False),
                 trading_day=row.get("trade_history_trading_day"),
